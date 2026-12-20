@@ -12,6 +12,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from barricades.cli import parse_center  # noqa: E402
+from barricades.config import BARRIER_LABELS, LABEL_COLORS, RESPONSE_SCHEMA  # noqa: E402
 from barricades.geometry import (  # noqa: E402
     box_iou,
     build_pyramid_crops,
@@ -19,7 +20,7 @@ from barricades.geometry import (  # noqa: E402
     merge_new_detections,
     normalize_detections,
 )
-from barricades.visualize import draw_detections  # noqa: E402
+from barricades.visualize import draw_detections, label_color  # noqa: E402
 from barricades.vlm import extract_json_array, prepare_image_bytes  # noqa: E402
 
 
@@ -63,6 +64,16 @@ class TestParsingAndNormalization(unittest.TestCase):
     def test_extract_json_array_raises_without_array(self) -> None:
         with self.assertRaises(ValueError):
             extract_json_array("no json here")
+
+    def test_extract_json_array_recovers_truncated_objects(self) -> None:
+        raw = (
+            '[{"bbox_2d": [10, 20, 100, 200], "label": "metal_barricade"}, '
+            '{"bbox_2d": [200, 300, 400, 500], "label": "traffic_drum"}, '
+            '{"bbox_2d": [500, 600'
+        )
+        items = extract_json_array(raw)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[1]["label"], "traffic_drum")
 
     def test_normalize_detections_maps_crop_offset_and_clamps(self) -> None:
         raw = [
@@ -117,10 +128,18 @@ class TestCliAndVisualize(unittest.TestCase):
         im = Image.new("RGB", (640, 360), color=(128, 128, 128))
         dets = [
             {"label": "metal_barricade", "pass_index": 1, "bbox_2d_pixels": [100, 100, 200, 200]},
-            {"label": "metal_barricade", "pass_index": 2, "bbox_2d_pixels": [110, 110, 160, 160]},
+            {"label": "concrete_barrier", "pass_index": 2, "bbox_2d_pixels": [110, 110, 160, 160]},
+            {"label": "traffic_cone", "pass_index": 2, "bbox_2d_pixels": [260, 150, 290, 220]},
         ]
         out = draw_detections(im, dets)
         self.assertEqual(out.size, (640, 360))
+
+    def test_barrier_schema_and_colors_cover_all_labels(self) -> None:
+        enum_labels = RESPONSE_SCHEMA["items"]["properties"]["label"]["enum"]
+        self.assertEqual(enum_labels, BARRIER_LABELS)
+        for lbl in BARRIER_LABELS:
+            self.assertIn(lbl, LABEL_COLORS)
+            self.assertEqual(label_color(lbl), LABEL_COLORS[lbl])
 
 
 if __name__ == "__main__":

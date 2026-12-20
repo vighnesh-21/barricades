@@ -29,7 +29,7 @@ def prepare_image_bytes(image: Image.Image, max_side: int) -> tuple[bytes, tuple
 
 
 def extract_json_array(text: str) -> list[dict[str, Any]]:
-    """Parse a JSON array from raw model output, tolerating Markdown code fences."""
+    """Parse a JSON array from raw model output, recovering complete objects if truncated."""
     cleaned = text.strip()
     fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE)
     if fence_match:
@@ -40,9 +40,27 @@ def extract_json_array(text: str) -> list[dict[str, Any]]:
     except json.JSONDecodeError:
         start = cleaned.find("[")
         end = cleaned.rfind("]")
-        if start == -1 or end == -1 or end <= start:
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(cleaned[start : end + 1])
+            except json.JSONDecodeError:
+                parsed = None
+        else:
+            parsed = None
+
+        if parsed is None:
+            # Salvage complete {"bbox_2d": ..., "label": ...} objects from a truncated array
+            recovered: list[dict[str, Any]] = []
+            for match in re.finditer(r"\{[^{}]*\}", cleaned):
+                try:
+                    obj = json.loads(match.group(0))
+                    if isinstance(obj, dict) and "bbox_2d" in obj:
+                        recovered.append(obj)
+                except json.JSONDecodeError:
+                    continue
+            if recovered:
+                return recovered
             raise ValueError(f"Could not find a JSON array in model output:\n{text}")
-        parsed = json.loads(cleaned[start : end + 1])
 
     if isinstance(parsed, dict):
         parsed = [parsed]
@@ -86,10 +104,13 @@ def run_vlm_pass(
         }
     else:
         # Prefill an empty <think> block so Ollama's qwen3-vl-thinking template
-        # skips chain-of-thought and emits deterministic JSON directly.
+        # skips chain-of-thought and emits JSON directly. Mild repeat_penalty
+        # prevents greedy coordinate loops on dense multi-class lists.
         messages.append({"role": "assistant", "content": "<think>\n\n</think>\n"})
         options = {
-            "temperature": 0.0,
+            "temperature": 0.1,
+            "repeat_penalty": 1.08,
+            "repeat_last_n": 128,
             "num_ctx": num_ctx,
             "num_predict": num_predict,
         }

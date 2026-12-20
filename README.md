@@ -1,15 +1,23 @@
-# Barricade Detector (Local VLM)
+# Road Barrier Detector (Local VLM)
 
-Detects portable wheeled metal mesh police road barricades in road/dashcam images using a local Vision-Language Model (`qwen3-vl:4b` via Ollama) and progressive multi-pass zooming to catch both nearby and distant barricades.
+Detects and classifies road barriers and traffic channelizers in road/dashcam images using a local Vision-Language Model (`qwen3-vl:4b` via Ollama) and progressive multi-pass zooming to catch both nearby and distant objects.
+
+## Supported Classes
+
+- `metal_barricade` — portable open steel-frame / wire-mesh road barricades
+- `concrete_barrier` — heavy solid concrete Jersey barriers, striped blocks, or printed check-post blocks
+- `plastic_barrier` — molded hollow interlocking plastic water-filled barriers
+- `traffic_drum` — cylindrical striped road barrels/drums
+- `traffic_cone` — conical traffic cones
 
 ## Features
 
 - **Local inference via Ollama** — defaults to `qwen3-vl:4b` (`Q4_K_M`), tuned for Apple Silicon 8 GB RAM (`num_ctx=2048`, `max_side=1024`).
-- **Fast deterministic JSON** — uses Ollama's structured JSON schema output plus an empty `<think>\n\n</think>\n` assistant prefill by default to avoid chain-of-thought loops (`--think` opts back in).
+- **Enum-constrained JSON output** — uses Ollama's structured JSON schema (`enum` over the 5 barrier classes), an empty `<think>\n\n</think>\n` assistant prefill, mild `repeat_penalty=1.08`, and truncated-object recovery (`--think` opts back into reasoning mode).
 - **Progressive zoom pyramid (`--pass`)** — shrinks the crop around a horizon-biased center (`--center 0.50,0.36`, `--shrink 0.85`) and stops automatically before crops drop below `--min_width x --min_height` (default `320x180`).
 - **No blind upscaling** — crops smaller than `--max_side` are sent at native resolution.
 - **Cross-pass edge-aware merging** — deduplicates nested detections using IoU and containment (IoA) so crop-clipped repeats never overwrite wider-pass boxes.
-- **Incremental outputs** — saves the annotated image, detailed JSON (pixel + normalized coordinates, per-pass timings, raw responses), and pyramid debug overlay after every pass.
+- **Class-colored visualization & incremental outputs** — draws color-coded boxes with non-overlapping labels and a top-right count legend, plus JSON (`class_counts`, pixel + normalized coords, per-pass timings) and pyramid debug overlay after every pass.
 
 ## Project Structure
 
@@ -80,7 +88,7 @@ Common flags:
 | `--min_height` | `180` | Stop before crop height drops below this (px) |
 | `--max_side` | `1024` | Max side sent to VLM (never upscales) |
 | `--num_ctx` | `2048` | Ollama context window size |
-| `--num_predict` | `1024` | Max tokens generated per pass |
+| `--num_predict` | `768` | Max tokens generated per pass |
 | `--think` | `false` | Enable `<think>` reasoning mode |
 | `--no_debug` | `false` | Skip saving `*_pyramid_debug.png` |
 
@@ -88,8 +96,13 @@ Common flags:
 
 Results checked visually (no ground-truth IoU dataset yet):
 
-- `Gemini_Generated_Image_d54b1623.png` (`--pass 20` → stopped at 14 passes, `605.6s`): **5 detections**, **0 false positives** (P1: 2 near/mid, P2: 2 distant, P7 at native `1014x570`: 1 narrow connecting frame; P8–P14 added 0 new).
-- `Gemini_Generated_Image_12048958.png` (`--pass 8`, `208.9s`): **6 detections**, **0 false positives** (P1: 2 incl. non-yellow rusty frame, P2: 1 off-center far-right, P4: 2 distant center, P8: 1 receding top strip).
+- **Metal-only baseline:**
+  - `Gemini_Generated_Image_d54b1623.png` (`--pass 20` → stopped at 14 passes, `605.6s`): **5 detections**, **0 false positives**.
+  - `Gemini_Generated_Image_12048958.png` (`--pass 8`, `208.9s`): **6 detections**, **0 false positives**.
+  - `Gemini_Generated_Image_e6ac6895.png` (`--pass 8`, `183.8s`): **3 detections**, **0 false positives** (scaffolding and wet reflections cleanly excluded).
+- **All-barriers mode (`--pass 4`):**
+  - `Gemini_Generated_Image_d54b1623.png`: **18 detections** across all 5 classes (`metal_barricade: 6, concrete_barrier: 4, plastic_barrier: 1, traffic_drum: 4, traffic_cone: 3`), **0 background false positives**; anti-loop tuning added afterward.
+  - `Gemini_Generated_Image_12048958.png` *(with anti-loop tuning, partial run P1–P2 before stop)*: `P1` returned 19 raw (16 unique) and `P2` returned 19 raw cleanly with **0 parse errors**.
 
 ## Tests
 

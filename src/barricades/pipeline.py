@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -29,12 +30,14 @@ def save_outputs(
 ) -> None:
     """Persist annotated image, JSON metadata, and optional pyramid debug overlay."""
     total_elapsed = round(sum(p["elapsed_seconds"] for p in passes), 2)
+    class_counts = dict(Counter(d.get("label", "unknown") for d in accepted))
     payload = {
         **config_dict,
         "total_elapsed_seconds": total_elapsed,
         "completed_passes": len(passes),
         "planned_passes": len(crops),
         "num_detections": len(accepted),
+        "class_counts": class_counts,
         "detections": accepted,
         "passes": passes,
     }

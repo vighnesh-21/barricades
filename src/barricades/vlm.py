@@ -1,0 +1,141 @@
+"""Ollama VLM client helpers for image preparation and structured detection."""
+
+import io
+import json
+import re
+import time
+from typing import Any
+
+import ollama
+from PIL import Image
+
+from .config import RESPONSE_SCHEMA
+from .geometry import normalize_detections
+
+
+def prepare_image_bytes(image: Image.Image, max_side: int) -> tuple[bytes, tuple[int, int]]:
+    """Encode image as JPEG, downscaling only when larger than max_side."""
+    rgb = image.convert("RGB")
+    w, h = rgb.size
+    if max_side > 0 and max(w, h) > max_side:
+        scale = max_side / max(w, h)
+        resized = rgb.resize((round(w * scale), round(h * scale)), Image.Resampling.LANCZOS)
+    else:
+        resized = rgb
+
+    buf = io.BytesIO()
+    resized.save(buf, format="JPEG", quality=92)
+    return buf.getvalue(), resized.size
+
+
+def extract_json_array(text: str) -> list[dict[str, Any]]:
+    """Parse a JSON array from raw model output, tolerating Markdown code fences."""
+    cleaned = text.strip()
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("[")
+        end = cleaned.rfind("]")
+        if start == -1 or end == -1 or end <= start:
+            raise ValueError(f"Could not find a JSON array in model output:\n{text}")
+        parsed = json.loads(cleaned[start : end + 1])
+
+    if isinstance(parsed, dict):
+        parsed = [parsed]
+    if not isinstance(parsed, list):
+        raise ValueError(f"Expected a JSON array, got {type(parsed).__name__}")
+    return parsed
+
+
+def run_vlm_pass(
+    image: Image.Image,
+    model: str,
+    prompt: str,
+    max_side: int,
+    num_ctx: int,
+    num_predict: int,
+    think: bool,
+    pass_index: int,
+    source: str,
+    crop_offset: tuple[int, int],
+    full_size: tuple[int, int],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Run one inference pass against Ollama and return normalized boxes plus metadata."""
+    img_bytes, sent_size = prepare_image_bytes(image, max_side=max_side)
+    start = time.perf_counter()
+
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "user",
+            "content": prompt,
+            "images": [img_bytes],
+        }
+    ]
+    if think:
+        options = {
+            "temperature": 0.6,
+            "top_p": 0.95,
+            "top_k": 20,
+            "presence_penalty": 1.0,
+            "num_ctx": num_ctx,
+            "num_predict": num_predict,
+        }
+    else:
+        # Prefill an empty <think> block so Ollama's qwen3-vl-thinking template
+        # skips chain-of-thought and emits deterministic JSON directly.
+        messages.append({"role": "assistant", "content": "<think>\n\n</think>\n"})
+        options = {
+            "temperature": 0.0,
+            "num_ctx": num_ctx,
+            "num_predict": num_predict,
+        }
+
+    response = ollama.chat(
+        model=model,
+        messages=messages,
+        format=RESPONSE_SCHEMA,
+        options=options,
+        think=think,
+    )
+    elapsed = time.perf_counter() - start
+
+    raw_content = response.message.content or ""
+    thinking_text = getattr(response.message, "thinking", None) or ""
+
+    parse_error = None
+    detections: list[dict[str, Any]] = []
+    try:
+        raw_items = extract_json_array(raw_content)
+        detections = normalize_detections(
+            raw_items,
+            width=image.size[0],
+            height=image.size[1],
+            pass_index=pass_index,
+            source=source,
+            crop_offset=crop_offset,
+            full_size=full_size,
+        )
+    except ValueError as exc:
+        parse_error = str(exc)
+
+    meta: dict[str, Any] = {
+        "pass_index": pass_index,
+        "source": source,
+        "image_size": {"width": image.size[0], "height": image.size[1]},
+        "model_input_size": {"width": sent_size[0], "height": sent_size[1]},
+        "crop_offset": {"x": crop_offset[0], "y": crop_offset[1]},
+        "elapsed_seconds": round(elapsed, 2),
+        "raw_num_detections": len(detections),
+        "prompt": prompt,
+        "raw_response": raw_content,
+    }
+    if thinking_text:
+        meta["thinking"] = thinking_text
+    if parse_error:
+        meta["parse_error"] = parse_error
+
+    return detections, meta

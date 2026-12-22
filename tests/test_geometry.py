@@ -127,16 +127,17 @@ class TestCliAndVisualize(unittest.TestCase):
     def test_draw_detections_smoke(self) -> None:
         im = Image.new("RGB", (640, 360), color=(128, 128, 128))
         dets = [
-            {"label": "metal_barricade", "pass_index": 1, "bbox_2d_pixels": [100, 100, 200, 200]},
-            {"label": "concrete_barrier", "pass_index": 2, "bbox_2d_pixels": [110, 110, 160, 160]},
-            {"label": "traffic_cone", "pass_index": 2, "bbox_2d_pixels": [260, 150, 290, 220]},
+            {"label": "barrier", "pass_index": 1, "bbox_2d_pixels": [100, 100, 200, 200]},
+            {"label": "barrier", "pass_index": 2, "bbox_2d_pixels": [110, 110, 160, 160]},
+            {"label": "barrier", "pass_index": 2, "bbox_2d_pixels": [260, 150, 290, 220]},
         ]
         out = draw_detections(im, dets)
         self.assertEqual(out.size, (640, 360))
 
     def test_barrier_schema_and_colors_cover_all_labels(self) -> None:
         enum_labels = RESPONSE_SCHEMA["items"]["properties"]["label"]["enum"]
-        self.assertEqual(enum_labels, BARRIER_LABELS)
+        self.assertEqual(enum_labels, ["barrier"])
+        self.assertEqual(BARRIER_LABELS, ["barrier"])
         for lbl in BARRIER_LABELS:
             self.assertIn(lbl, LABEL_COLORS)
             self.assertEqual(label_color(lbl), LABEL_COLORS[lbl])

@@ -6,7 +6,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .config import BARRIER_LABELS, LABEL_COLORS, PASS_COLORS, SHORT_LABELS
+from .config import LABEL_COLORS, PASS_COLORS
 from .geometry import intersection_area
 
 
@@ -68,14 +68,14 @@ def _place_label(
 
 
 def _draw_legend(image: Image.Image, detections: list[dict[str, Any]]) -> Image.Image:
-    """Draw a compact top-right legend showing per-class counts."""
-    counts = Counter(d.get("label", "unknown") for d in detections)
-    entries = [(lbl, counts[lbl]) for lbl in BARRIER_LABELS if counts.get(lbl, 0) > 0]
-    for lbl, cnt in counts.items():
-        if lbl not in BARRIER_LABELS:
-            entries.append((lbl, cnt))
-    if not entries:
+    """Draw a compact top-right legend showing total detections per pass."""
+    if not detections:
         return image
+
+    pass_counts = Counter(d.get("pass_index", 1) for d in detections)
+    entries = [(f"barriers: {len(detections)}", None)]
+    for pidx in sorted(pass_counts):
+        entries.append((f"P{pidx}: {pass_counts[pidx]}", pass_color(pidx)))
 
     w, h = image.size
     font = load_font(max(13, round(min(w, h) * 0.015)))
@@ -86,11 +86,11 @@ def _draw_legend(image: Image.Image, detections: list[dict[str, Any]]) -> Image.
     measure_draw = ImageDraw.Draw(image)
     row_widths = []
     row_heights = []
-    for lbl, cnt in entries:
-        text = f"{lbl}: {cnt}"
+    for text, color in entries:
         tb = measure_draw.textbbox((0, 0), text, font=font)
-        row_widths.append(swatch + gap + (tb[2] - tb[0]))
-        row_heights.append(max(swatch, tb[3] - tb[1]))
+        prefix = (swatch + gap) if color is not None else 0
+        row_widths.append(prefix + (tb[2] - tb[0]))
+        row_heights.append(max(swatch if color is not None else 0, tb[3] - tb[1]))
 
     box_w = max(row_widths) + 2 * pad
     box_h = sum(row_heights) + gap * (len(entries) - 1) + 2 * pad
@@ -104,28 +104,29 @@ def _draw_legend(image: Image.Image, detections: list[dict[str, Any]]) -> Image.
     draw = ImageDraw.Draw(out)
 
     cy = y0 + pad
-    for (lbl, cnt), rh in zip(entries, row_heights):
-        color = label_color(lbl)
-        sy = cy + (rh - swatch) // 2
-        draw.rectangle([x0 + pad, sy, x0 + pad + swatch, sy + swatch], fill=color)
-        text = f"{lbl}: {cnt}"
+    for (text, color), rh in zip(entries, row_heights):
+        tx = x0 + pad
+        if color is not None:
+            sy = cy + (rh - swatch) // 2
+            draw.rectangle([tx, sy, tx + swatch, sy + swatch], fill=color)
+            tx += swatch + gap
         tb = draw.textbbox((0, 0), text, font=font)
         ty = cy + (rh - (tb[3] - tb[1])) // 2 - tb[1]
-        draw.text((x0 + pad + swatch + gap, ty), text, fill=(255, 255, 255), font=font)
+        draw.text((tx, ty), text, fill=(255, 255, 255), font=font)
         cy += rh + gap
 
     return out
 
 
 def draw_detections(image: Image.Image, detections: list[dict[str, Any]]) -> Image.Image:
-    """Draw class-colored bounding boxes, non-overlapping labels, and a class legend."""
+    """Draw pass-colored bounding boxes, non-overlapping labels, and a count legend."""
     base = image.convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     overlay_draw = ImageDraw.Draw(overlay)
 
     for det in detections:
         x1, y1, x2, y2 = det["bbox_2d_pixels"]
-        color = label_color(det.get("label", ""))
+        color = pass_color(det.get("pass_index", 1))
         overlay_draw.rectangle([x1, y1, x2, y2], fill=(*color, 32))
 
     annotated = Image.alpha_composite(base, overlay).convert("RGB")
@@ -140,19 +141,13 @@ def draw_detections(image: Image.Image, detections: list[dict[str, Any]]) -> Ima
 
     for idx, det in enumerate(detections, start=1):
         x1, y1, x2, y2 = det["bbox_2d_pixels"]
-        lbl = det.get("label", "barrier")
         pidx = det.get("pass_index", 1)
-        color = label_color(lbl)
+        color = pass_color(pidx)
         draw.rectangle([x1, y1, x2, y2], outline=color, width=stroke)
 
-        short = SHORT_LABELS.get(lbl, lbl)
-        label_text = f"#{idx} {short} P{pidx}"
+        label_text = f"#{idx} P{pidx}"
         text_bbox = draw.textbbox((0, 0), label_text, font=font)
         tw = text_bbox[2] - text_bbox[0]
-        if tw > (x2 - x1) * 1.4:
-            label_text = f"#{idx} {short}"
-            text_bbox = draw.textbbox((0, 0), label_text, font=font)
-            tw = text_bbox[2] - text_bbox[0]
         if tw > (x2 - x1) * 1.5:
             label_text = f"#{idx}"
             text_bbox = draw.textbbox((0, 0), label_text, font=font)

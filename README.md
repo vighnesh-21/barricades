@@ -2,22 +2,28 @@
 
 Detects and classifies road barriers and traffic channelizers in road/dashcam images using a local Vision-Language Model (`qwen3-vl:4b` via Ollama) and progressive multi-pass zooming to catch both nearby and distant objects.
 
-## Supported Classes
+## Detection Scope (Single Class: `barrier`)
 
-- `metal_barricade` — portable open steel-frame / wire-mesh road barricades
-- `concrete_barrier` — heavy solid concrete Jersey barriers, striped blocks, or printed check-post blocks
-- `plastic_barrier` — molded hollow interlocking plastic water-filled barriers
-- `traffic_drum` — cylindrical striped road barrels/drums
-- `traffic_cone` — conical traffic cones
+All road blockers and temporary traffic barriers commonly seen on Indian roads are detected under a single label `"barrier"`:
+
+- Wheeled or folding metal / wire-mesh police barricades (any color or text, e.g. `STOP`, `POLICE`, `DIVERSION`)
+- Iron or bamboo roadblocks
+- Concrete Jersey barriers and striped or printed concrete blocks (e.g. `SLOW DOWN CHECK POST`)
+- Molded plastic water-filled interlocking barriers (any color, with or without beacons)
+- Striped traffic drums / barrels
+- Traffic cones and spike strips
+- Temporary diversion / chevron boards and lane-blocking sandbags or boulders
+
+Vehicles, pedestrians, permanent curbs/footpaths, poles, trees, scaffolding, and buildings are excluded.
 
 ## Features
 
 - **Local inference via Ollama** — defaults to `qwen3-vl:4b` (`Q4_K_M`), tuned for Apple Silicon 8 GB RAM (`num_ctx=2048`, `max_side=1024`).
-- **Enum-constrained JSON output** — uses Ollama's structured JSON schema (`enum` over the 5 barrier classes), an empty `<think>\n\n</think>\n` assistant prefill, mild `repeat_penalty=1.08`, and truncated-object recovery (`--think` opts back into reasoning mode).
+- **Enum-constrained JSON output** — uses Ollama's structured JSON schema (`enum: ["barrier"]`), an empty `<think>\n\n</think>\n` assistant prefill, mild `repeat_penalty=1.08`, and truncated-object recovery (`--think` opts back into reasoning mode).
 - **Progressive zoom pyramid (`--pass`)** — shrinks the crop around a horizon-biased center (`--center 0.50,0.36`, `--shrink 0.85`) and stops automatically before crops drop below `--min_width x --min_height` (default `320x180`).
 - **No blind upscaling** — crops smaller than `--max_side` are sent at native resolution.
 - **Cross-pass edge-aware merging** — deduplicates nested detections using IoU and containment (IoA) so crop-clipped repeats never overwrite wider-pass boxes.
-- **Class-colored visualization & incremental outputs** — draws color-coded boxes with non-overlapping labels and a top-right count legend, plus JSON (`class_counts`, pixel + normalized coords, per-pass timings) and pyramid debug overlay after every pass.
+- **Pass-colored visualization & incremental outputs** — draws pass-colored boxes with non-overlapping labels and a top-right count legend (`barriers: N`, `P1..Pn`), plus JSON (pixel + normalized coords, per-pass timings) and pyramid debug overlay after every pass.
 
 ## Project Structure
 

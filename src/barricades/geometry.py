@@ -92,7 +92,7 @@ def normalize_detections(
 
         detections.append(
             {
-                "label": str(item.get("label", "metal_barricade")),
+                "label": str(item.get("label", "barrier")),
                 "pass_index": pass_index,
                 "source": source,
                 "bbox_2d_crop_norm_1000": [round(x1), round(y1), round(x2), round(y2)],

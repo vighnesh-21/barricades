@@ -50,16 +50,38 @@ class TestQcChain(unittest.TestCase):
                 content='{"category":"road_barrier","count":"single","box_fit":"tight","confidence":0.9,"description":"ok"}'
             )
         )
+        schema = {"type": "object"}
         with patch("barricades.qc.ollama.chat", side_effect=[repeat_err, ok_resp]) as mock_chat:
-            parsed, _ = _chat_json("qwen3-vl:4b", "prompt", b"fake", {}, True, 2048)
+            parsed, _ = _chat_json("qwen3-vl:4b", "prompt", b"fake", schema, True, 2048)
 
         self.assertEqual(parsed["category"], "road_barrier")
         self.assertEqual(mock_chat.call_count, 2)
-        first_opts = mock_chat.call_args_list[0].kwargs["options"]
-        second_opts = mock_chat.call_args_list[1].kwargs["options"]
-        self.assertGreater(first_opts["repeat_penalty"], 1.0)
-        self.assertGreater(second_opts["repeat_penalty"], first_opts["repeat_penalty"])
-        self.assertGreater(second_opts["temperature"], first_opts["temperature"])
+        self.assertEqual(mock_chat.call_args_list[0].kwargs["format"], schema)
+        self.assertEqual(mock_chat.call_args_list[1].kwargs["format"], "json")
+
+    def test_chat_json_falls_back_to_plain_text_on_grammar_500(self) -> None:
+        grammar_err = ollama.ResponseError(
+            "llama-server completion error: unexpected empty grammar stack after accepting piece",
+            status_code=500,
+        )
+        ok_resp = SimpleNamespace(
+            message=SimpleNamespace(
+                content='```json\n{"category":"road_barrier","count":"single","box_fit":"tight","confidence":0.85,"description":"ok"}\n```'
+            )
+        )
+        schema = {"type": "object"}
+        with patch("barricades.qc.ollama.chat", side_effect=[grammar_err, grammar_err, ok_resp]) as mock_chat:
+            parsed, _ = _chat_json("qwen3-vl:4b", "prompt", b"fake", schema, True, 2048)
+
+        self.assertEqual(parsed["category"], "road_barrier")
+        self.assertEqual(mock_chat.call_count, 3)
+        self.assertEqual(mock_chat.call_args_list[0].kwargs["format"], schema)
+        self.assertEqual(mock_chat.call_args_list[1].kwargs["format"], "json")
+        self.assertNotIn("format", mock_chat.call_args_list[2].kwargs)
+        self.assertGreater(
+            mock_chat.call_args_list[2].kwargs["options"]["repeat_penalty"],
+            mock_chat.call_args_list[0].kwargs["options"]["repeat_penalty"],
+        )
 
     def test_verify_patch_derives_is_barrier_from_category_and_count(self) -> None:
         with patch(

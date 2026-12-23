@@ -122,6 +122,31 @@ def _dedup_boxes(boxes: list[list[int]], iou_threshold: float = 0.45) -> list[li
     return kept
 
 
+def _parse_json_object(text: str) -> dict[str, Any]:
+    """Parse a JSON object from model output, tolerating Markdown code fences."""
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        cleaned = "\n".join(lines).strip()
+
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start == -1 or end <= start:
+            raise
+        parsed = json.loads(cleaned[start : end + 1])
+
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Expected a JSON object, got {type(parsed).__name__}")
+    return parsed
+
+
 def _chat_json(
     model: str,
     prompt: str,
@@ -134,26 +159,30 @@ def _chat_json(
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": prompt, "images": [img_bytes]}
     ]
-    kwargs: dict[str, Any] = {"format": schema}
+    base_kwargs: dict[str, Any] = {}
     if supports_thinking:
         messages.append({"role": "assistant", "content": "<think>\n\n</think>\n"})
-        kwargs["think"] = False
+        base_kwargs["think"] = False
 
-    # Match vlm.py anti-loop defaults; retry once with stronger penalty if Ollama
-    # still aborts with its HTTP 500 token-repeat safeguard.
-    attempts = [
-        {"temperature": 0.1, "repeat_penalty": 1.08, "repeat_last_n": 128},
-        {"temperature": 0.3, "repeat_penalty": 1.15, "repeat_last_n": 128},
+    # Try strict JSON schema first; on HTTP 500 / token-repeat / llama.cpp GBNF
+    # grammar-stack crashes, fall back to simpler format="json" and then plain text.
+    attempts: list[tuple[dict[str, Any], Any]] = [
+        ({"temperature": 0.1, "repeat_penalty": 1.08, "repeat_last_n": 128}, schema),
+        ({"temperature": 0.2, "repeat_penalty": 1.08, "repeat_last_n": 128}, "json"),
+        ({"temperature": 0.3, "repeat_penalty": 1.15, "repeat_last_n": 128}, None),
     ]
 
     total_elapsed = 0.0
     last_exc: Exception | None = None
-    for attempt_idx, sampling in enumerate(attempts):
+    for attempt_idx, (sampling, fmt) in enumerate(attempts):
         options: dict[str, Any] = {
             **sampling,
             "num_ctx": num_ctx,
             "num_predict": num_predict,
         }
+        kwargs = dict(base_kwargs)
+        if fmt is not None:
+            kwargs["format"] = fmt
         start = time.perf_counter()
         try:
             response = ollama.chat(model=model, messages=messages, options=options, **kwargs)
@@ -161,13 +190,23 @@ def _chat_json(
             total_elapsed += time.perf_counter() - start
             last_exc = exc
             msg = str(exc).lower()
-            is_repeat_abort = "repeat" in msg or getattr(exc, "status_code", None) == 500
-            if attempt_idx < len(attempts) - 1 and is_repeat_abort:
+            is_retryable = (
+                "repeat" in msg
+                or "grammar" in msg
+                or getattr(exc, "status_code", None) == 500
+            )
+            if attempt_idx < len(attempts) - 1 and is_retryable:
                 continue
             raise
         total_elapsed += time.perf_counter() - start
         content = (response.message.content or "").strip()
-        return json.loads(content), total_elapsed
+        try:
+            return _parse_json_object(content), total_elapsed
+        except (json.JSONDecodeError, ValueError) as exc:
+            last_exc = exc
+            if attempt_idx < len(attempts) - 1:
+                continue
+            raise
 
     assert last_exc is not None
     raise last_exc

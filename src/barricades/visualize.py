@@ -195,6 +195,44 @@ def draw_pyramid_debug(
     return canvas
 
 
+def save_level_debug(
+    full_image: Image.Image,
+    crop_image: Image.Image,
+    crop_box_pixels: list[int],
+    raw_detections: list[dict[str, Any]],
+    pass_index: int,
+    debug_dir: Path,
+) -> tuple[Path, Path]:
+    """Save raw pre-merge detections for one pass on both the crop and full frame."""
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    ox, oy, cx2, cy2 = crop_box_pixels
+
+    local_dets: list[dict[str, Any]] = []
+    for idx, det in enumerate(raw_detections, start=1):
+        px1, py1, px2, py2 = det["bbox_2d_pixels"]
+        local_dets.append(
+            {
+                **det,
+                "object_id": idx,
+                "bbox_2d_pixels": [px1 - ox, py1 - oy, px2 - ox, py2 - oy],
+            }
+        )
+    full_dets = [{**det, "object_id": idx} for idx, det in enumerate(raw_detections, start=1)]
+
+    crop_out = debug_dir / f"p{pass_index:02d}_crop.png"
+    draw_detections(crop_image, local_dets).save(crop_out)
+
+    full_canvas = draw_detections(full_image, full_dets)
+    if pass_index > 1:
+        draw = ImageDraw.Draw(full_canvas)
+        color = pass_color(pass_index)
+        stroke = max(2, round(min(full_canvas.size) * 0.002))
+        draw.rectangle([ox, oy, cx2, cy2], outline=color, width=stroke)
+    full_out = debug_dir / f"p{pass_index:02d}_full.png"
+    full_canvas.save(full_out)
+    return crop_out, full_out
+
+
 def draw_qc_debug(
     image: Image.Image,
     accepted: list[dict[str, Any]],

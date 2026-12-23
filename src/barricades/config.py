@@ -190,6 +190,7 @@ class DetectionConfig:
     num_predict: int = DEFAULT_NUM_PREDICT
     think: bool = False
     save_debug: bool = True
+    debug_level: int = 0
     iou_threshold: float = 0.3
     ioa_candidate_threshold: float = 0.5
     ioa_accepted_threshold: float = 0.7

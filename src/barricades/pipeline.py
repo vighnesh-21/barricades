@@ -10,7 +10,7 @@ from PIL import Image, ImageOps
 from .config import DetectionConfig
 from .geometry import build_pyramid_crops, merge_new_detections
 from .qc import run_qc_chain
-from .visualize import draw_detections, draw_pyramid_debug, draw_qc_debug
+from .visualize import draw_detections, draw_pyramid_debug, draw_qc_debug, save_level_debug
 from .vlm import ensure_model, run_vlm_pass
 
 
@@ -144,6 +144,9 @@ def run_detection(config: DetectionConfig) -> tuple[Path, Path]:
     debug_image = (
         config.output_dir / f"{stem}_{slug}_pyramid_debug.png" if config.save_debug else None
     )
+    level_debug_dir = (
+        config.output_dir / "debug" / f"{stem}_{slug}" if config.debug_level >= 1 else None
+    )
 
     stopped_early = len(crops) < config.num_passes
     print(f"Model: {config.model}", flush=True)
@@ -167,8 +170,11 @@ def run_detection(config: DetectionConfig) -> tuple[Path, Path]:
         "min_width": config.min_width,
         "min_height": config.min_height,
         "max_side": config.max_side,
+        "debug_level": config.debug_level,
         "stopped_due_to_min_size": stopped_early,
     }
+    if level_debug_dir is not None:
+        config_dict["level_debug_dir"] = str(level_debug_dir)
 
     accepted: list[dict[str, Any]] = []
     passes: list[dict[str, Any]] = []
@@ -210,6 +216,17 @@ def run_detection(config: DetectionConfig) -> tuple[Path, Path]:
         meta["scale"] = crop["scale"]
         meta["crop_box_pixels"] = crop["crop_box_pixels"]
         meta["new_num_detections"] = len(new_dets)
+        if level_debug_dir is not None:
+            crop_png, full_png = save_level_debug(
+                full_image=image,
+                crop_image=pass_img,
+                crop_box_pixels=crop["crop_box_pixels"],
+                raw_detections=dets,
+                pass_index=pidx,
+                debug_dir=level_debug_dir,
+            )
+            meta["debug_crop_image"] = str(crop_png)
+            meta["debug_full_image"] = str(full_png)
         passes.append(meta)
 
         print(
@@ -242,7 +259,7 @@ def run_detection(config: DetectionConfig) -> tuple[Path, Path]:
             target_side=config.qc_target_side,
             num_ctx=config.num_ctx,
         )
-        qc_debug_image = output_dir / f"{stem}_{slug}_qc_debug.png"
+        qc_debug_image = config.output_dir / f"{stem}_{slug}_qc_debug.png"
         _save_qc_outputs(
             image=image,
             crops=crops,
@@ -264,6 +281,8 @@ def run_detection(config: DetectionConfig) -> tuple[Path, Path]:
     print(f"Saved JSON:  {out_json}", flush=True)
     if debug_image:
         print(f"Saved pyramid debug: {debug_image}", flush=True)
+    if level_debug_dir:
+        print(f"Saved level debug dir: {level_debug_dir}", flush=True)
     if qc_debug_image:
         print(f"Saved QC debug: {qc_debug_image}", flush=True)
     return out_image, out_json

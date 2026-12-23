@@ -130,6 +130,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not save the pyramid crop overlay debug image.",
     )
     parser.add_argument(
+        "--debug_level",
+        type=int,
+        default=0,
+        help="Verbosity of debug dumps (0=off, 1=dump per-level crop and full-frame raw annotations).",
+    )
+    parser.add_argument(
         "--enable_qc",
         action="store_true",
         help="Enable two-stage VLM QC (verify padded crops, then refine or suppress).",
@@ -178,6 +184,8 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--qc_padding must be >= 0.0")
     if args.qc_target_side < 64:
         parser.error("--qc_target_side must be >= 64")
+    if args.debug_level < 0:
+        parser.error("--debug_level must be >= 0")
 
     config = DetectionConfig(
         image_path=args.image_path,
@@ -195,6 +203,7 @@ def main(argv: list[str] | None = None) -> None:
         num_predict=args.num_predict,
         think=args.think,
         save_debug=not args.no_debug,
+        debug_level=args.debug_level,
         enable_qc=args.enable_qc,
         qc_model=args.qc_model,
         qc_conf_threshold=args.qc_conf_threshold,

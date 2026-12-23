@@ -99,6 +99,7 @@ Common flags:
 | `--num_predict` | `768` | Max tokens generated per pass |
 | `--think` | `false` | Enable `<think>` reasoning mode |
 | `--no_debug` | `false` | Skip saving `*_pyramid_debug.png` |
+| `--debug_level` | `0` | `1` dumps per-level `pXX_crop.png` and `pXX_full.png` raw annotations into `outputs/debug/<stem>_<model>/` |
 | `--enable_qc` | `false` | Enable two-stage VLM QC verification and refinement |
 | `--qc_model` | `qwen3-vl:4b-instruct` | Ollama VLM model tag for QC |
 | `--qc_conf_threshold` | `0.75` | Confidence below which verified boxes trigger re-localization |

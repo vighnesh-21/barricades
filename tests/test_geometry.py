@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from barricades.geometry import (  # noqa: E402
     merge_new_detections,
     normalize_detections,
 )
-from barricades.visualize import draw_detections, label_color  # noqa: E402
+from barricades.visualize import draw_detections, label_color, save_level_debug  # noqa: E402
 from barricades.vlm import extract_json_array, prepare_image_bytes  # noqa: E402
 
 
@@ -133,6 +134,31 @@ class TestCliAndVisualize(unittest.TestCase):
         ]
         out = draw_detections(im, dets)
         self.assertEqual(out.size, (640, 360))
+
+    def test_save_level_debug_writes_crop_and_full_images(self) -> None:
+        full_im = Image.new("RGB", (800, 600), color=(90, 90, 90))
+        crop_box = [100, 50, 500, 350]
+        crop_im = full_im.crop(tuple(crop_box))
+        raw_dets = [
+            {"label": "barrier", "pass_index": 2, "bbox_2d_pixels": [150, 100, 260, 220]},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            debug_dir = Path(tmp) / "debug" / "sample_model"
+            crop_path, full_path = save_level_debug(
+                full_image=full_im,
+                crop_image=crop_im,
+                crop_box_pixels=crop_box,
+                raw_detections=raw_dets,
+                pass_index=2,
+                debug_dir=debug_dir,
+            )
+            self.assertEqual(crop_path.name, "p02_crop.png")
+            self.assertEqual(full_path.name, "p02_full.png")
+            self.assertTrue(crop_path.exists())
+            self.assertTrue(full_path.exists())
+            with Image.open(crop_path) as ci, Image.open(full_path) as fi:
+                self.assertEqual(ci.size, (400, 300))
+                self.assertEqual(fi.size, (800, 600))
 
     def test_barrier_schema_and_colors_cover_all_labels(self) -> None:
         enum_labels = RESPONSE_SCHEMA["items"]["properties"]["label"]["enum"]

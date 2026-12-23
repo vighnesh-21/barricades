@@ -1,6 +1,7 @@
 """Unit tests for the box-overlay QC diagnosis, Stage 2 routing, and visualization."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,8 @@ SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from barricades.pipeline import _assign_object_ids  # noqa: E402
+from barricades.config import DetectionConfig  # noqa: E402
+from barricades.pipeline import _assign_object_ids, run_detection  # noqa: E402
 from barricades.qc import (  # noqa: E402
     _chat_json,
     padded_crop_rect,
@@ -251,6 +253,61 @@ class TestQcChain(unittest.TestCase):
 
         debug_img = draw_qc_debug(im, accepted, suppressed)
         self.assertEqual(debug_img.size, (1000, 800))
+
+    def test_run_detection_with_qc_writes_qc_debug_image(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "sample.png"
+            out_dir = Path(tmp) / "out"
+            Image.new("RGB", (640, 360), color=(80, 80, 80)).save(img_path)
+
+            fake_det = {
+                "label": "barrier",
+                "pass_index": 1,
+                "source": "full",
+                "bbox_2d_crop_norm_1000": [100, 200, 400, 600],
+                "bbox_2d_norm_1000": [100, 200, 400, 600],
+                "bbox_2d_pixels": [64, 72, 256, 216],
+            }
+            fake_meta = {
+                "pass_index": 1,
+                "source": "full",
+                "image_size": {"width": 640, "height": 360},
+                "model_input_size": {"width": 640, "height": 360},
+                "crop_offset": {"x": 0, "y": 0},
+                "elapsed_seconds": 0.5,
+                "raw_num_detections": 1,
+                "prompt": "p",
+                "raw_response": "[]",
+            }
+            qc_accepted = [{**fake_det, "qc": {"action": "kept", "confidence": 0.95}}]
+            qc_summary = {
+                "total_candidates": 1,
+                "output_detections": 1,
+                "kept": 1,
+                "refined": 0,
+                "split": 0,
+                "suppressed": 0,
+                "elapsed_seconds": 0.4,
+            }
+            cfg = DetectionConfig(
+                image_path=img_path,
+                output_dir=out_dir,
+                num_passes=1,
+                enable_qc=True,
+                debug_level=1,
+            )
+            with (
+                patch("barricades.pipeline.ensure_model", return_value=False),
+                patch("barricades.pipeline.run_vlm_pass", return_value=([fake_det], fake_meta)),
+                patch("barricades.pipeline.run_qc_chain", return_value=(qc_accepted, [], qc_summary)),
+            ):
+                out_img, out_json = run_detection(cfg)
+
+            self.assertTrue(out_img.exists())
+            self.assertTrue(out_json.exists())
+            self.assertTrue((out_dir / "sample_qwen3-vl_4b_qc_debug.png").exists())
+            self.assertTrue((out_dir / "debug" / "sample_qwen3-vl_4b" / "p01_crop.png").exists())
+            self.assertTrue((out_dir / "debug" / "sample_qwen3-vl_4b" / "p01_full.png").exists())
 
 
 if __name__ == "__main__":

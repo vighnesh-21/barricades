@@ -18,6 +18,7 @@ from barricades.config import DetectionConfig  # noqa: E402
 from barricades.pipeline import _assign_object_ids, run_detection  # noqa: E402
 from barricades.qc import (  # noqa: E402
     _chat_json,
+    _is_sane_tightening,
     padded_crop_rect,
     prepare_qc_global_view,
     prepare_qc_patch,
@@ -228,6 +229,7 @@ class TestQcChain(unittest.TestCase):
                 padding=0.35,
                 target_side=512,
                 num_ctx=2048,
+                always_tighten=False,
             )
 
         self.assertEqual(summary["total_candidates"], 5)
@@ -253,6 +255,52 @@ class TestQcChain(unittest.TestCase):
 
         debug_img = draw_qc_debug(im, accepted, suppressed)
         self.assertEqual(debug_img.size, (1000, 800))
+
+    def test_is_sane_tightening_guardrails(self) -> None:
+        orig = [100, 100, 300, 300]  # area 40,000
+        self.assertTrue(_is_sane_tightening(orig, [120, 120, 280, 280]))   # 0.64 ratio, fully inside
+        self.assertFalse(_is_sane_tightening(orig, [102, 102, 298, 298]))  # 0.96 ratio, barely changed
+        self.assertFalse(_is_sane_tightening(orig, [180, 180, 220, 220]))  # 0.04 ratio, collapsed
+        self.assertFalse(_is_sane_tightening(orig, [250, 120, 400, 280]))  # drifted outside original
+
+    def test_run_qc_chain_always_tighten_refines_loose_box(self) -> None:
+        im = Image.new("RGB", (1000, 800))
+        dets = [
+            {"label": "barrier", "pass_index": 1, "source": "full", "bbox_2d_pixels": [100, 100, 400, 400]},
+        ]
+        verify_res = (
+            {
+                "category": "road_barrier",
+                "count": "single",
+                "box_fit": "tight",
+                "is_barrier": True,
+                "confidence": 0.95,
+                "reason": "ok",
+            },
+            1.0,
+        )
+        with (
+            patch("barricades.qc.model_supports_thinking", return_value=False),
+            patch("barricades.qc.verify_patch", return_value=verify_res),
+            patch("barricades.qc.tighten_box", return_value=([140, 140, 360, 360], 1.2, (55, 55, 445, 445))),
+        ):
+            accepted, suppressed, summary = run_qc_chain(
+                image=im,
+                detections=dets,
+                qc_model="qwen3-vl:4b",
+                conf_threshold=0.75,
+                padding=0.35,
+                target_side=512,
+                num_ctx=2048,
+                always_tighten=True,
+            )
+        self.assertEqual(summary["refined"], 1)
+        self.assertEqual(len(suppressed), 0)
+        self.assertEqual(accepted[0]["qc"]["action"], "refined")
+        self.assertEqual(accepted[0]["qc"]["route"], "tighten")
+        self.assertEqual(accepted[0]["bbox_2d_pixels"], [140, 140, 360, 360])
+        self.assertEqual(accepted[0]["qc"]["original_bbox_2d_pixels"], [100, 100, 400, 400])
+        self.assertAlmostEqual(accepted[0]["qc"]["tighten_area_ratio"], 0.538, places=2)
 
     def test_run_detection_with_qc_writes_qc_debug_image(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

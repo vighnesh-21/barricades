@@ -258,6 +258,7 @@ def run_detection(config: DetectionConfig) -> tuple[Path, Path]:
             padding=config.qc_padding,
             target_side=config.qc_target_side,
             num_ctx=config.num_ctx,
+            always_tighten=config.qc_always_tighten,
         )
         qc_debug_image = config.output_dir / f"{stem}_{slug}_qc_debug.png"
         _save_qc_outputs(

@@ -105,6 +105,7 @@ Common flags:
 | `--qc_conf_threshold` | `0.75` | Confidence below which verified boxes trigger re-localization |
 | `--qc_padding` | `0.35` | Relative padding ratio added around each QC crop |
 | `--qc_target_side` | `512` | Longest side of each resized QC crop (px) |
+| `--no_qc_tighten` | `false` | Skip the extra edge-tightening pass on single `tight` barriers |
 
 ## Baseline Observations (Apple M2, 8 GB RAM)
 

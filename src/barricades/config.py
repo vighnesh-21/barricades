@@ -17,6 +17,10 @@ DEFAULT_QC_CONF_THRESHOLD = 0.75
 DEFAULT_QC_PADDING = 0.35
 DEFAULT_QC_TARGET_SIDE = 512
 DEFAULT_QC_GLOBAL_MAX_SIDE = 512
+DEFAULT_QC_TIGHTEN_PADDING = 0.15
+DEFAULT_QC_TIGHTEN_MAX_RATIO = 0.92
+DEFAULT_QC_TIGHTEN_MIN_RATIO = 0.25
+DEFAULT_QC_TIGHTEN_MIN_CONTAINMENT = 0.85
 
 QC_CATEGORIES: list[str] = [
     "road_barrier",
@@ -44,7 +48,8 @@ DEFAULT_QC_VERIFY_PROMPT = (
     "pavement_or_curb (painted road curb, continuous sidewalk/pavement, flat road markings), "
     "pole_or_tree, building (window grille/mesh, shutter, wall, balcony, scaffolding), or other.\n"
     "- count: separate road barriers inside the magenta box — none, single, or multiple.\n"
-    "- box_fit: tight, clipped, or too_loose.\n"
+    "- box_fit: tight (magenta edges closely touch the barrier), clipped (cuts off part of the barrier), "
+    "or too_loose (roughly 15% or more inside the magenta box is empty road, sky, or background margin).\n"
     "- confidence: 0.0-1.0.\n"
     "- description: short reason (under 15 words).\n"
     "Return JSON only."
@@ -53,6 +58,16 @@ DEFAULT_QC_VERIFY_PROMPT = (
 DEFAULT_QC_RELOCALIZE_PROMPT = (
     "Return the tightest bounding box [x1, y1, x2, y2] normalized to integers 0-1000 around the "
     "main road barrier, barricade, traffic drum, or cone near the center of this crop. "
+    "Make the box touch the exact outer edges (top, bottom, left, right) of the barrier and exclude "
+    "all empty road, asphalt, sky, shadows, curb, and background margins. "
+    'If no real barrier is present, return {"found": false}. '
+    'Return JSON: {"found": true/false, "bbox_2d": [x1, y1, x2, y2]}.'
+)
+
+DEFAULT_QC_TIGHTEN_PROMPT = (
+    "Shrink the region to the TIGHTEST possible bounding box [x1, y1, x2, y2] (normalized integers 0-1000) "
+    "touching only the exact outermost visible pixels of the road barrier/barricade in this crop. "
+    "Exclude ALL empty road, asphalt, sky, ground shadows, sidewalk, and surrounding background space. "
     'If no real barrier is present, return {"found": false}. '
     'Return JSON: {"found": true/false, "bbox_2d": [x1, y1, x2, y2]}.'
 )
@@ -199,3 +214,4 @@ class DetectionConfig:
     qc_conf_threshold: float = DEFAULT_QC_CONF_THRESHOLD
     qc_padding: float = DEFAULT_QC_PADDING
     qc_target_side: int = DEFAULT_QC_TARGET_SIDE
+    qc_always_tighten: bool = True

@@ -166,6 +166,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_QC_TARGET_SIDE,
         help=f"Resize QC crop so its longest side matches this value (default: {DEFAULT_QC_TARGET_SIDE}).",
     )
+    parser.add_argument(
+        "--no_qc_tighten",
+        action="store_true",
+        help="Disable the always-on edge-tightening pass for single kept QC barriers.",
+    )
     return parser
 
 
@@ -209,5 +214,6 @@ def main(argv: list[str] | None = None) -> None:
         qc_conf_threshold=args.qc_conf_threshold,
         qc_padding=args.qc_padding,
         qc_target_side=args.qc_target_side,
+        qc_always_tighten=not args.no_qc_tighten,
     )
     run_detection(config)

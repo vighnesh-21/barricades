@@ -12,12 +12,17 @@ from .config import (
     DEFAULT_QC_GLOBAL_MAX_SIDE,
     DEFAULT_QC_RELOCALIZE_PROMPT,
     DEFAULT_QC_SPLIT_PROMPT,
+    DEFAULT_QC_TIGHTEN_MAX_RATIO,
+    DEFAULT_QC_TIGHTEN_MIN_CONTAINMENT,
+    DEFAULT_QC_TIGHTEN_MIN_RATIO,
+    DEFAULT_QC_TIGHTEN_PADDING,
+    DEFAULT_QC_TIGHTEN_PROMPT,
     DEFAULT_QC_VERIFY_PROMPT,
     QC_RELOCALIZE_SCHEMA,
     QC_SPLIT_SCHEMA,
     QC_VERIFY_SCHEMA,
 )
-from .geometry import box_area, box_iou
+from .geometry import box_area, box_iou, intersection_area
 from .vlm import model_supports_thinking
 
 OVERLAY_COLOR = (255, 0, 255)  # Bright magenta candidate box for Stage 1 diagnosis
@@ -372,6 +377,49 @@ def _is_sane_refinement(orig_box: list[int], new_box: list[int], box_fit: str) -
     return 0.15 <= ratio <= 3.0
 
 
+def _is_sane_tightening(
+    orig_box: list[int],
+    new_box: list[int],
+    min_ratio: float = DEFAULT_QC_TIGHTEN_MIN_RATIO,
+    max_ratio: float = DEFAULT_QC_TIGHTEN_MAX_RATIO,
+    min_containment: float = DEFAULT_QC_TIGHTEN_MIN_CONTAINMENT,
+) -> bool:
+    """Accept a tightened box only if it trims meaningful margin without drifting/collapsing."""
+    orig_area = max(1, box_area(orig_box))
+    new_area = max(1, box_area(new_box))
+    ratio = new_area / orig_area
+    if not (min_ratio <= ratio <= max_ratio):
+        return False
+    containment = intersection_area(orig_box, new_box) / new_area
+    return containment >= min_containment
+
+
+def tighten_box(
+    image: Image.Image,
+    orig_box: list[int],
+    model: str,
+    target_side: int,
+    supports_thinking: bool,
+    num_ctx: int,
+    padding: float = DEFAULT_QC_TIGHTEN_PADDING,
+    prompt: str = DEFAULT_QC_TIGHTEN_PROMPT,
+) -> tuple[list[int] | None, float, tuple[int, int, int, int]]:
+    """Run a focused edge-hugging tighten pass on a minimally padded unannotated crop."""
+    img_w, img_h = image.size
+    tight_rect = padded_crop_rect(orig_box, img_w, img_h, padding, min_pad_px=8)
+    clean_bytes, _ = prepare_qc_patch(image, tight_rect, target_side, draw_box=None)
+    new_box, elapsed = relocalize_patch(
+        model=model,
+        img_bytes=clean_bytes,
+        crop_rect=tight_rect,
+        full_size=(img_w, img_h),
+        supports_thinking=supports_thinking,
+        num_ctx=num_ctx,
+        prompt=prompt,
+    )
+    return new_box, elapsed, tight_rect
+
+
 def run_qc_chain(
     image: Image.Image,
     detections: list[dict[str, Any]],
@@ -380,6 +428,7 @@ def run_qc_chain(
     padding: float,
     target_side: int,
     num_ctx: int,
+    always_tighten: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Run Stage 1 box-overlay diagnosis and Stage 2 suppress/split/expand/tighten routing."""
     img_w, img_h = image.size
@@ -525,6 +574,36 @@ def run_qc_chain(
             else:
                 qc_info["action"] = "kept"
                 qc_info["note"] = f"{route} skipped (invalid or out-of-range refinement)"
+                updated["qc"] = qc_info
+                accepted.append(updated)
+                kept_count += 1
+        elif always_tighten:
+            tight_box, s2_elapsed, tight_rect = tighten_box(
+                image=image,
+                orig_box=orig_box,
+                model=qc_model,
+                target_side=target_side,
+                supports_thinking=supports_thinking,
+                num_ctx=num_ctx,
+            )
+            total_elapsed += s2_elapsed
+            qc_info["route"] = "tighten"
+            qc_info["stage2_crop_box_pixels"] = list(tight_rect)
+            qc_info["stage2_elapsed_seconds"] = round(s2_elapsed, 2)
+            if tight_box is not None:
+                ratio = round(box_area(tight_box) / max(1, box_area(orig_box)), 3)
+                qc_info["tighten_area_ratio"] = ratio
+            if tight_box is not None and _is_sane_tightening(orig_box, tight_box):
+                qc_info["action"] = "refined"
+                qc_info["original_bbox_2d_pixels"] = list(orig_box)
+                updated["bbox_2d_pixels"] = tight_box
+                updated["bbox_2d_norm_1000"] = _full_norm_from_pixels(tight_box, full_size)
+                updated["qc"] = qc_info
+                accepted.append(updated)
+                refined_count += 1
+            else:
+                qc_info["action"] = "kept"
+                qc_info["note"] = "already tight or tightening outside safety bounds"
                 updated["qc"] = qc_info
                 accepted.append(updated)
                 kept_count += 1

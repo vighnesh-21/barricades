@@ -1,4 +1,4 @@
-"""Unit tests for the two-stage VLM QC chain and QC debug visualization."""
+"""Unit tests for the box-overlay QC diagnosis, Stage 2 routing, and visualization."""
 
 import sys
 import unittest
@@ -16,6 +16,7 @@ from barricades.qc import (  # noqa: E402
     prepare_qc_patch,
     relocalize_patch,
     run_qc_chain,
+    split_patch,
     verify_patch,
 )
 from barricades.visualize import draw_qc_debug  # noqa: E402
@@ -26,34 +27,61 @@ class TestQcGeometry(unittest.TestCase):
         self.assertEqual(padded_crop_rect([10, 10, 30, 30], 100, 100, 0.35), (0, 0, 46, 46))
         self.assertEqual(padded_crop_rect([200, 200, 400, 300], 1000, 800, 0.35), (130, 165, 470, 335))
 
-    def test_prepare_qc_patch_resizes_longest_side(self) -> None:
-        im = Image.new("RGB", (1000, 800))
-        _, size = prepare_qc_patch(im, (100, 100, 200, 150), target_side=512)
-        self.assertEqual(size, (512, 256))
+    def test_prepare_qc_patch_resizes_and_supports_box_overlay(self) -> None:
+        im = Image.new("RGB", (1000, 800), color=(40, 40, 40))
+        plain_bytes, plain_size = prepare_qc_patch(im, (100, 100, 200, 150), target_side=512)
+        overlay_bytes, overlay_size = prepare_qc_patch(
+            im, (100, 100, 200, 150), target_side=512, draw_box=[120, 110, 180, 140]
+        )
+        self.assertEqual(plain_size, (512, 256))
+        self.assertEqual(overlay_size, (512, 256))
+        self.assertNotEqual(plain_bytes, overlay_bytes)
 
 
 class TestQcChain(unittest.TestCase):
-    def test_verify_patch_derives_is_barrier_from_category(self) -> None:
+    def test_verify_patch_derives_is_barrier_from_category_and_count(self) -> None:
         with patch(
             "barricades.qc._chat_json",
-            return_value=({"category": "vehicle", "confidence": 0.95, "description": "silver car"}, 1.1),
+            return_value=(
+                {
+                    "category": "vehicle",
+                    "count": "none",
+                    "box_fit": "tight",
+                    "confidence": 0.95,
+                    "description": "silver car",
+                },
+                1.1,
+            ),
         ):
             res, elapsed = verify_patch("qwen2.5vl:3b", b"fake", False, 2048)
         self.assertFalse(res["is_barrier"])
         self.assertEqual(res["category"], "vehicle")
-        self.assertAlmostEqual(res["confidence"], 0.95)
+        self.assertEqual(res["count"], "none")
         self.assertAlmostEqual(elapsed, 1.1)
 
         with patch(
             "barricades.qc._chat_json",
-            return_value=({"category": "road_barrier", "confidence": 0.88, "description": "jersey block"}, 1.0),
+            return_value=(
+                {
+                    "category": "road_barrier",
+                    "count": "multiple",
+                    "box_fit": "too_loose",
+                    "confidence": 0.88,
+                    "description": "row of jersey blocks",
+                },
+                1.0,
+            ),
         ):
             res2, _ = verify_patch("qwen2.5vl:3b", b"fake", False, 2048)
         self.assertTrue(res2["is_barrier"])
-        self.assertEqual(res2["category"], "road_barrier")
+        self.assertEqual(res2["count"], "multiple")
+        self.assertEqual(res2["box_fit"], "too_loose")
 
     def test_relocalize_patch_maps_back_to_full_image(self) -> None:
-        with patch("barricades.qc._chat_json", return_value=({"found": True, "bbox_2d": [100, 200, 900, 800]}, 1.2)):
+        with patch(
+            "barricades.qc._chat_json",
+            return_value=({"found": True, "bbox_2d": [100, 200, 900, 800]}, 1.2),
+        ):
             box, elapsed = relocalize_patch(
                 model="qwen2.5vl:3b",
                 img_bytes=b"fake",
@@ -65,28 +93,54 @@ class TestQcChain(unittest.TestCase):
         self.assertEqual(box, [150, 150, 550, 450])
         self.assertAlmostEqual(elapsed, 1.2)
 
-    def test_run_qc_chain_covers_keep_refine_and_suppress(self) -> None:
+    def test_split_patch_maps_and_deduplicates(self) -> None:
+        payload = {
+            "boxes": [
+                {"bbox_2d": [0, 200, 400, 800]},
+                {"bbox_2d": [10, 205, 405, 805]},  # duplicate of first
+                {"bbox_2d": [500, 200, 900, 800]},
+            ]
+        }
+        with patch("barricades.qc._chat_json", return_value=(payload, 2.0)):
+            boxes, elapsed = split_patch(
+                model="qwen2.5vl:3b",
+                img_bytes=b"fake",
+                crop_rect=(100, 100, 600, 600),
+                full_size=(1000, 1000),
+                supports_thinking=False,
+                num_ctx=2048,
+            )
+        self.assertEqual(boxes, [[100, 200, 300, 500], [350, 200, 550, 500]])
+        self.assertAlmostEqual(elapsed, 2.0)
+
+    def test_run_qc_chain_routes_keep_suppress_split_expand_tighten(self) -> None:
         im = Image.new("RGB", (1000, 800))
         dets = [
-            {"label": "barrier", "pass_index": 1, "source": "full", "bbox_2d_pixels": [100, 100, 250, 250]},  # keep
-            {"label": "barrier", "pass_index": 1, "source": "full", "bbox_2d_pixels": [300, 100, 450, 250]},  # suppress (false)
-            {"label": "barrier", "pass_index": 2, "source": "zoom_p2", "bbox_2d_pixels": [500, 100, 650, 250]},  # refine (low conf)
-            {"label": "barrier", "pass_index": 2, "source": "zoom_p2", "bbox_2d_pixels": [700, 100, 850, 250]},  # suppress (low conf, not found)
+            {"label": "barrier", "pass_index": 1, "source": "full", "bbox_2d_pixels": [100, 100, 200, 200]},  # keep
+            {"label": "barrier", "pass_index": 1, "source": "full", "bbox_2d_pixels": [250, 100, 350, 200]},  # suppress
+            {"label": "barrier", "pass_index": 1, "source": "full", "bbox_2d_pixels": [400, 100, 700, 250]},  # split
+            {"label": "barrier", "pass_index": 1, "source": "full", "bbox_2d_pixels": [100, 350, 180, 450]},  # expand (clipped)
+            {"label": "barrier", "pass_index": 1, "source": "full", "bbox_2d_pixels": [400, 350, 600, 550]},  # tighten (too_loose)
         ]
         verify_seq = [
-            ({"is_barrier": True, "confidence": 0.92, "reason": "clear barricade"}, 1.0),
-            ({"is_barrier": False, "confidence": 0.88, "reason": "car"}, 1.0),
-            ({"is_barrier": True, "confidence": 0.55, "reason": "partial box"}, 1.0),
-            ({"is_barrier": True, "confidence": 0.45, "reason": "unclear"}, 1.0),
+            ({"category": "road_barrier", "count": "single", "box_fit": "tight", "is_barrier": True, "confidence": 0.92, "reason": "ok"}, 1.0),
+            ({"category": "vehicle", "count": "none", "box_fit": "tight", "is_barrier": False, "confidence": 0.95, "reason": "car"}, 1.0),
+            ({"category": "road_barrier", "count": "multiple", "box_fit": "too_loose", "is_barrier": True, "confidence": 0.90, "reason": "row"}, 1.0),
+            ({"category": "road_barrier", "count": "single", "box_fit": "clipped", "is_barrier": True, "confidence": 0.85, "reason": "half"}, 1.0),
+            ({"category": "road_barrier", "count": "single", "box_fit": "too_loose", "is_barrier": True, "confidence": 0.85, "reason": "bg"}, 1.0),
+        ]
+        split_seq = [
+            ([[405, 110, 500, 240], [510, 110, 610, 240]], 2.0),
         ]
         reloc_seq = [
-            ([510, 110, 640, 240], 1.5),
-            (None, 1.2),
+            ([80, 330, 220, 470], 1.5),   # expand: larger valid box
+            ([430, 380, 570, 520], 1.3),  # tighten: smaller valid box
         ]
         with (
             patch("barricades.qc.model_supports_thinking", return_value=False),
             patch("barricades.qc.verify_patch", side_effect=verify_seq),
-            patch("barricades.qc.relocalize_patch", side_effect=reloc_seq),
+            patch("barricades.qc.split_patch", side_effect=split_seq),
+            patch("barricades.qc.relocalize_patch", side_effect=reloc_seq) as mock_reloc,
         ):
             accepted, suppressed, summary = run_qc_chain(
                 image=im,
@@ -98,16 +152,22 @@ class TestQcChain(unittest.TestCase):
                 num_ctx=2048,
             )
 
-        self.assertEqual(summary["total_candidates"], 4)
+        self.assertEqual(summary["total_candidates"], 5)
         self.assertEqual(summary["kept"], 1)
-        self.assertEqual(summary["refined"], 1)
-        self.assertEqual(summary["suppressed"], 2)
-        self.assertEqual(len(accepted), 2)
-        self.assertEqual(len(suppressed), 2)
-        self.assertEqual(accepted[0]["qc"]["action"], "kept")
-        self.assertEqual(accepted[1]["qc"]["action"], "refined")
-        self.assertEqual(accepted[1]["bbox_2d_pixels"], [510, 110, 640, 240])
-        self.assertEqual(accepted[1]["qc"]["original_bbox_2d_pixels"], [500, 100, 650, 250])
+        self.assertEqual(summary["split"], 1)
+        self.assertEqual(summary["refined"], 2)
+        self.assertEqual(summary["suppressed"], 1)
+        self.assertEqual(len(accepted), 5)  # 1 kept + 2 split + 1 expand + 1 tighten
+        self.assertEqual(len(suppressed), 1)
+
+        # Verify clipped expand used wider crop rect than standard 0.35 padding
+        expand_crop = mock_reloc.call_args_list[0].kwargs["crop_rect"]
+        std_crop = padded_crop_rect([100, 350, 180, 450], 1000, 800, 0.35)
+        self.assertLess(expand_crop[0], std_crop[0])
+        self.assertGreater(expand_crop[2], std_crop[2])
+
+        actions = [d["qc"]["action"] for d in accepted]
+        self.assertEqual(actions, ["kept", "split", "split", "refined", "refined"])
 
         debug_img = draw_qc_debug(im, accepted, suppressed)
         self.assertEqual(debug_img.size, (1000, 800))

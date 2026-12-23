@@ -199,10 +199,11 @@ def draw_qc_debug(
     accepted: list[dict[str, Any]],
     suppressed: list[dict[str, Any]],
 ) -> Image.Image:
-    """Visualize QC outcomes: green=kept, amber=refined (cyan=original), red X=suppressed."""
+    """Visualize QC outcomes: green=kept, amber=refined, cyan=split, red X=suppressed."""
     action_colors = {
         "kept": (0, 230, 118),
         "refined": (255, 196, 0),
+        "split": (0, 212, 255),
         "suppressed": (255, 68, 68),
     }
 
@@ -225,6 +226,7 @@ def draw_qc_debug(
     font = load_font(font_size)
     pad = max(3, round(font_size * 0.2))
     placed_labels: list[list[int]] = []
+    drawn_origins: set[tuple[int, int, int, int]] = set()
 
     for idx, (det, action) in enumerate(all_items, start=1):
         box = det["bbox_2d_pixels"]
@@ -232,8 +234,12 @@ def draw_qc_debug(
         qc = det.get("qc", {})
         color = action_colors.get(action, (255, 255, 255))
 
-        if action == "refined" and "original_bbox_2d_pixels" in qc:
-            draw.rectangle(qc["original_bbox_2d_pixels"], outline=(0, 212, 255), width=max(1, stroke - 1))
+        if action in ("refined", "split") and "original_bbox_2d_pixels" in qc:
+            orig_t = tuple(qc["original_bbox_2d_pixels"])
+            if orig_t not in drawn_origins:
+                origin_color = (255, 0, 255) if action == "split" else (0, 212, 255)
+                draw.rectangle(list(orig_t), outline=origin_color, width=max(1, stroke - 1))
+                drawn_origins.add(orig_t)
 
         draw.rectangle(box, outline=color, width=stroke)
         if action == "suppressed":
@@ -241,7 +247,7 @@ def draw_qc_debug(
             draw.line([x1, y2, x2, y1], fill=color, width=max(2, stroke - 1))
 
         conf = qc.get("confidence", 0.0)
-        suffix = "" if action == "kept" else (" ref" if action == "refined" else " x")
+        suffix = {"kept": "", "refined": " ref", "split": " split", "suppressed": " x"}.get(action, "")
         label_text = f"#{idx} {conf:.2f}{suffix}"
         tb = draw.textbbox((0, 0), label_text, font=font)
         tw, th = tb[2] - tb[0], tb[3] - tb[1]
@@ -252,11 +258,13 @@ def draw_qc_debug(
     counts = {
         "kept": sum(1 for _, a in all_items if a == "kept"),
         "refined": sum(1 for _, a in all_items if a == "refined"),
+        "split": sum(1 for _, a in all_items if a == "split"),
         "suppressed": sum(1 for _, a in all_items if a == "suppressed"),
     }
     legend_entries = [
         (f"QC kept: {counts['kept']}", action_colors["kept"]),
         (f"QC refined: {counts['refined']}", action_colors["refined"]),
+        (f"QC split: {counts['split']}", action_colors["split"]),
         (f"QC suppressed: {counts['suppressed']}", action_colors["suppressed"]),
     ]
     swatch = max(12, round(min(w, h) * 0.014))

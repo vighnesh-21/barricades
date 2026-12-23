@@ -27,13 +27,21 @@ QC_CATEGORIES: list[str] = [
     "other",
 ]
 
+QC_COUNTS: list[str] = ["none", "single", "multiple"]
+QC_BOX_FITS: list[str] = ["tight", "clipped", "too_loose"]
+
 DEFAULT_QC_VERIFY_PROMPT = (
-    "What is the main object centered in this crop from an Indian road image? "
-    "Choose the single best category: "
-    "road_barrier (metal/mesh/bamboo barricade, concrete Jersey or check-post block, plastic water-filled "
-    "barrier, striped drum/barrel, traffic cone, spike strip, diversion board, lane-blocking sandbags/boulders), "
-    "vehicle (car, motorcycle, truck, auto-rickshaw, bus), person, empty_road, pole_or_tree, building, or other. "
-    "Return JSON with category, confidence (0.0-1.0), and a short description."
+    "A candidate bounding box is drawn in bright magenta inside this padded Indian road crop. "
+    "Evaluate what is INSIDE the magenta box:\n"
+    "- category: main object inside the magenta box — road_barrier (metal/mesh/bamboo barricade, "
+    "concrete Jersey or check-post block, plastic water-filled barrier, striped drum/barrel, traffic cone, "
+    "spike strip, diversion board, sandbags/boulders), vehicle, person, empty_road, pole_or_tree, building, or other.\n"
+    "- count: how many separate road barriers are inside the magenta box — none, single, or multiple.\n"
+    "- box_fit: compare the magenta box edges to the barrier(s) — tight (fits well), "
+    "clipped (magenta box cuts off part of the barrier), or too_loose (large extra road/background inside magenta box).\n"
+    "- confidence: 0.0-1.0.\n"
+    "- description: short reason.\n"
+    "Return JSON only."
 )
 
 DEFAULT_QC_RELOCALIZE_PROMPT = (
@@ -43,14 +51,22 @@ DEFAULT_QC_RELOCALIZE_PROMPT = (
     'Return JSON: {"found": true/false, "bbox_2d": [x1, y1, x2, y2]}.'
 )
 
+DEFAULT_QC_SPLIT_PROMPT = (
+    "Locate every separate road barrier, barricade, concrete block, plastic barrier, traffic drum, "
+    "or traffic cone in this crop. Box EACH individual object separately (do not merge rows). "
+    'Return JSON: {"boxes": [{"bbox_2d": [x1, y1, x2, y2]}]} using integer 0-1000 coordinates.'
+)
+
 QC_VERIFY_SCHEMA: dict = {
     "type": "object",
     "properties": {
         "category": {"type": "string", "enum": QC_CATEGORIES},
+        "count": {"type": "string", "enum": QC_COUNTS},
+        "box_fit": {"type": "string", "enum": QC_BOX_FITS},
         "confidence": {"type": "number"},
         "description": {"type": "string"},
     },
-    "required": ["category", "confidence", "description"],
+    "required": ["category", "count", "box_fit", "confidence", "description"],
 }
 
 QC_RELOCALIZE_SCHEMA: dict = {
@@ -65,6 +81,28 @@ QC_RELOCALIZE_SCHEMA: dict = {
         },
     },
     "required": ["found"],
+}
+
+QC_SPLIT_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "boxes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "bbox_2d": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                    },
+                },
+                "required": ["bbox_2d"],
+            },
+        },
+    },
+    "required": ["boxes"],
 }
 
 BARRIER_LABELS: list[str] = ["barrier"]

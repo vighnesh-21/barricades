@@ -3,15 +3,19 @@
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import ollama
 from PIL import Image
 
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from barricades.pipeline import _assign_object_ids  # noqa: E402
 from barricades.qc import (  # noqa: E402
+    _chat_json,
     padded_crop_rect,
     prepare_qc_patch,
     relocalize_patch,
@@ -39,6 +43,24 @@ class TestQcGeometry(unittest.TestCase):
 
 
 class TestQcChain(unittest.TestCase):
+    def test_chat_json_retries_on_token_repeat_500(self) -> None:
+        repeat_err = ollama.ResponseError("prediction aborted, token repeat limit reached", status_code=500)
+        ok_resp = SimpleNamespace(
+            message=SimpleNamespace(
+                content='{"category":"road_barrier","count":"single","box_fit":"tight","confidence":0.9,"description":"ok"}'
+            )
+        )
+        with patch("barricades.qc.ollama.chat", side_effect=[repeat_err, ok_resp]) as mock_chat:
+            parsed, _ = _chat_json("qwen3-vl:4b", "prompt", b"fake", {}, True, 2048)
+
+        self.assertEqual(parsed["category"], "road_barrier")
+        self.assertEqual(mock_chat.call_count, 2)
+        first_opts = mock_chat.call_args_list[0].kwargs["options"]
+        second_opts = mock_chat.call_args_list[1].kwargs["options"]
+        self.assertGreater(first_opts["repeat_penalty"], 1.0)
+        self.assertGreater(second_opts["repeat_penalty"], first_opts["repeat_penalty"])
+        self.assertGreater(second_opts["temperature"], first_opts["temperature"])
+
     def test_verify_patch_derives_is_barrier_from_category_and_count(self) -> None:
         with patch(
             "barricades.qc._chat_json",
@@ -168,6 +190,10 @@ class TestQcChain(unittest.TestCase):
 
         actions = [d["qc"]["action"] for d in accepted]
         self.assertEqual(actions, ["kept", "split", "split", "refined", "refined"])
+
+        _assign_object_ids(accepted, suppressed)
+        self.assertEqual([d["object_id"] for d in accepted], [1, 2, 3, 4, 5])
+        self.assertEqual([d["object_id"] for d in suppressed], [6])
 
         debug_img = draw_qc_debug(im, accepted, suppressed)
         self.assertEqual(debug_img.size, (1000, 800))

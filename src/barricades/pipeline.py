@@ -18,6 +18,21 @@ def model_slug(model_name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9._-]+", "_", model_name)
 
 
+def _assign_object_ids(
+    accepted: list[dict[str, Any]],
+    suppressed: list[dict[str, Any]] | None = None,
+) -> None:
+    """Assign 1-based object_id values matching the #N labels drawn on output images."""
+    idx = 1
+    for det in accepted:
+        det["object_id"] = idx
+        idx += 1
+    if suppressed:
+        for det in suppressed:
+            det["object_id"] = idx
+            idx += 1
+
+
 def save_outputs(
     image: Image.Image,
     crops: list[dict[str, Any]],
@@ -29,6 +44,7 @@ def save_outputs(
     config_dict: dict[str, Any],
 ) -> None:
     """Persist annotated image, JSON metadata, and optional pyramid debug overlay."""
+    _assign_object_ids(accepted)
     total_elapsed = round(sum(p["elapsed_seconds"] for p in passes), 2)
     payload = {
         **config_dict,
@@ -59,6 +75,7 @@ def _save_qc_outputs(
     config_dict: dict[str, Any],
     qc_summary: dict[str, Any],
 ) -> None:
+    _assign_object_ids(accepted, suppressed)
     det_elapsed = sum(p["elapsed_seconds"] for p in passes)
     payload = {
         **config_dict,

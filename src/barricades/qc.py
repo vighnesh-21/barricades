@@ -134,22 +134,43 @@ def _chat_json(
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": prompt, "images": [img_bytes]}
     ]
-    options: dict[str, Any] = {
-        "temperature": 0.0,
-        "num_ctx": num_ctx,
-        "num_predict": num_predict,
-    }
-    kwargs: dict[str, Any] = {"format": schema, "options": options}
+    kwargs: dict[str, Any] = {"format": schema}
     if supports_thinking:
         messages.append({"role": "assistant", "content": "<think>\n\n</think>\n"})
         kwargs["think"] = False
 
-    start = time.perf_counter()
-    response = ollama.chat(model=model, messages=messages, **kwargs)
-    elapsed = time.perf_counter() - start
+    # Match vlm.py anti-loop defaults; retry once with stronger penalty if Ollama
+    # still aborts with its HTTP 500 token-repeat safeguard.
+    attempts = [
+        {"temperature": 0.1, "repeat_penalty": 1.08, "repeat_last_n": 128},
+        {"temperature": 0.3, "repeat_penalty": 1.15, "repeat_last_n": 128},
+    ]
 
-    content = (response.message.content or "").strip()
-    return json.loads(content), elapsed
+    total_elapsed = 0.0
+    last_exc: Exception | None = None
+    for attempt_idx, sampling in enumerate(attempts):
+        options: dict[str, Any] = {
+            **sampling,
+            "num_ctx": num_ctx,
+            "num_predict": num_predict,
+        }
+        start = time.perf_counter()
+        try:
+            response = ollama.chat(model=model, messages=messages, options=options, **kwargs)
+        except ollama.ResponseError as exc:
+            total_elapsed += time.perf_counter() - start
+            last_exc = exc
+            msg = str(exc).lower()
+            is_repeat_abort = "repeat" in msg or getattr(exc, "status_code", None) == 500
+            if attempt_idx < len(attempts) - 1 and is_repeat_abort:
+                continue
+            raise
+        total_elapsed += time.perf_counter() - start
+        content = (response.message.content or "").strip()
+        return json.loads(content), total_elapsed
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def verify_patch(

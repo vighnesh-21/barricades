@@ -140,16 +140,17 @@ def draw_detections(image: Image.Image, detections: list[dict[str, Any]]) -> Ima
     placed_labels: list[list[int]] = []
 
     for idx, det in enumerate(detections, start=1):
+        obj_id = det.get("object_id", idx)
         x1, y1, x2, y2 = det["bbox_2d_pixels"]
         pidx = det.get("pass_index", 1)
         color = pass_color(pidx)
         draw.rectangle([x1, y1, x2, y2], outline=color, width=stroke)
 
-        label_text = f"#{idx} P{pidx}"
+        label_text = f"#{obj_id} P{pidx}"
         text_bbox = draw.textbbox((0, 0), label_text, font=font)
         tw = text_bbox[2] - text_bbox[0]
         if tw > (x2 - x1) * 1.5:
-            label_text = f"#{idx}"
+            label_text = f"#{obj_id}"
             text_bbox = draw.textbbox((0, 0), label_text, font=font)
             tw = text_bbox[2] - text_bbox[0]
         th = text_bbox[3] - text_bbox[1]
@@ -229,6 +230,7 @@ def draw_qc_debug(
     drawn_origins: set[tuple[int, int, int, int]] = set()
 
     for idx, (det, action) in enumerate(all_items, start=1):
+        obj_id = det.get("object_id", idx)
         box = det["bbox_2d_pixels"]
         x1, y1, x2, y2 = box
         qc = det.get("qc", {})
@@ -248,7 +250,7 @@ def draw_qc_debug(
 
         conf = qc.get("confidence", 0.0)
         suffix = {"kept": "", "refined": " ref", "split": " split", "suppressed": " x"}.get(action, "")
-        label_text = f"#{idx} {conf:.2f}{suffix}"
+        label_text = f"#{obj_id} {conf:.2f}{suffix}"
         tb = draw.textbbox((0, 0), label_text, font=font)
         tw, th = tb[2] - tb[0], tb[3] - tb[1]
         lx, ly = _place_label(box, tw + 2 * pad, th + 2 * pad, w, h, placed_labels)

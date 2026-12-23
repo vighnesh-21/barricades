@@ -10,7 +10,7 @@ from PIL import Image, ImageOps
 from .config import DetectionConfig
 from .geometry import build_pyramid_crops, merge_new_detections
 from .visualize import draw_detections, draw_pyramid_debug
-from .vlm import run_vlm_pass
+from .vlm import ensure_model, run_vlm_pass
 
 
 def model_slug(model_name: str) -> str:
@@ -63,6 +63,8 @@ def run_detection(config: DetectionConfig) -> tuple[Path, Path]:
     """Run progressive zoom-pyramid detection for the given configuration."""
     if not config.image_path.exists():
         raise FileNotFoundError(f"Image not found: {config.image_path}")
+
+    ensure_model(config.model)
 
     image = ImageOps.exif_transpose(Image.open(config.image_path))
     orig_w, orig_h = image.size

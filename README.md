@@ -19,6 +19,7 @@ Vehicles, pedestrians, permanent curbs/footpaths, poles, trees, scaffolding, and
 ## Features
 
 - **Local inference via Ollama** — defaults to `qwen3-vl:4b` (`Q4_K_M`), tuned for Apple Silicon 8 GB RAM (`num_ctx=2048`, `max_side=1024`).
+- **On-demand model pulling** — `--model` automatically uses an already-installed local model, or pulls it from Ollama with streamed progress if missing.
 - **Enum-constrained JSON output** — uses Ollama's structured JSON schema (`enum: ["barrier"]`), an empty `<think>\n\n</think>\n` assistant prefill, mild `repeat_penalty=1.08`, and truncated-object recovery (`--think` opts back into reasoning mode).
 - **Progressive zoom pyramid (`--pass`)** — shrinks the crop around a horizon-biased center (`--center 0.50,0.36`, `--shrink 0.85`) and stops automatically before crops drop below `--min_width x --min_height` (default `320x180`).
 - **No blind upscaling** — crops smaller than `--max_side` are sent at native resolution.

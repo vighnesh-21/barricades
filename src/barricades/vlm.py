@@ -13,6 +13,72 @@ from .config import RESPONSE_SCHEMA
 from .geometry import normalize_detections
 
 
+def _normalize_model_tag(model: str) -> str:
+    """Normalize an Ollama model name by appending ':latest' when no tag is given."""
+    cleaned = model.strip()
+    return cleaned if ":" in cleaned else f"{cleaned}:latest"
+
+
+def _installed_model_tags(response: Any) -> set[str]:
+    models = getattr(response, "models", None)
+    if models is None and isinstance(response, dict):
+        models = response.get("models", [])
+    tags: set[str] = set()
+    for entry in models or []:
+        name = getattr(entry, "model", None) or getattr(entry, "name", None)
+        if not name and isinstance(entry, dict):
+            name = entry.get("model") or entry.get("name")
+        if name:
+            tags.add(_normalize_model_tag(str(name)))
+    return tags
+
+
+def ensure_model(model: str) -> bool:
+    """Ensure the requested Ollama model exists locally, pulling it on demand.
+
+    Returns True if the model was pulled, False if it was already available.
+    """
+    target = _normalize_model_tag(model)
+    try:
+        installed = _installed_model_tags(ollama.list())
+    except (ollama.ResponseError, ConnectionError, OSError) as exc:
+        raise RuntimeError(f"Failed to check local Ollama models for '{model}': {exc}") from exc
+
+    if target in installed:
+        print(f"Model '{model}' is already available locally.", flush=True)
+        return False
+
+    print(f"Model '{model}' not found locally. Pulling via Ollama...", flush=True)
+    last_status = None
+    last_bucket = -1
+    try:
+        for progress in ollama.pull(model, stream=True):
+            status = getattr(progress, "status", None)
+            completed = getattr(progress, "completed", None)
+            total = getattr(progress, "total", None)
+            if status is None and isinstance(progress, dict):
+                status = progress.get("status")
+                completed = progress.get("completed")
+                total = progress.get("total")
+
+            if total and completed is not None and total > 0:
+                pct = int((completed / total) * 100)
+                bucket = pct // 10
+                if status != last_status or bucket != last_bucket:
+                    print(f"  {status}: {pct}%", flush=True)
+                    last_status = status
+                    last_bucket = bucket
+            elif status and status != last_status:
+                print(f"  {status}", flush=True)
+                last_status = status
+                last_bucket = -1
+    except (ollama.ResponseError, ConnectionError, OSError) as exc:
+        raise RuntimeError(f"Failed to pull Ollama model '{model}': {exc}") from exc
+
+    print(f"Model '{model}' pulled successfully.", flush=True)
+    return True
+
+
 def prepare_image_bytes(image: Image.Image, max_side: int) -> tuple[bytes, tuple[int, int]]:
     """Encode image as JPEG, downscaling only when larger than max_side."""
     rgb = image.convert("RGB")

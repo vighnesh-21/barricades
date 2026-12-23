@@ -192,3 +192,95 @@ def draw_pyramid_debug(
         draw.text((x1 + 4, y1 + 3 - tb[1]), tag, fill=(0, 0, 0), font=font)
 
     return canvas
+
+
+def draw_qc_debug(
+    image: Image.Image,
+    accepted: list[dict[str, Any]],
+    suppressed: list[dict[str, Any]],
+) -> Image.Image:
+    """Visualize QC outcomes: green=kept, amber=refined (cyan=original), red X=suppressed."""
+    action_colors = {
+        "kept": (0, 230, 118),
+        "refined": (255, 196, 0),
+        "suppressed": (255, 68, 68),
+    }
+
+    all_items = [(d, d.get("qc", {}).get("action", "kept")) for d in accepted] + [
+        (d, "suppressed") for d in suppressed
+    ]
+
+    base = image.convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    for det, action in all_items:
+        color = action_colors.get(action, (255, 255, 255))
+        od.rectangle(det["bbox_2d_pixels"], fill=(*color, 38))
+
+    out = Image.alpha_composite(base, overlay).convert("RGB")
+    draw = ImageDraw.Draw(out)
+    w, h = out.size
+    stroke = max(2, round(min(w, h) * 0.003))
+    font_size = max(13, round(min(w, h) * 0.015))
+    font = load_font(font_size)
+    pad = max(3, round(font_size * 0.2))
+    placed_labels: list[list[int]] = []
+
+    for idx, (det, action) in enumerate(all_items, start=1):
+        box = det["bbox_2d_pixels"]
+        x1, y1, x2, y2 = box
+        qc = det.get("qc", {})
+        color = action_colors.get(action, (255, 255, 255))
+
+        if action == "refined" and "original_bbox_2d_pixels" in qc:
+            draw.rectangle(qc["original_bbox_2d_pixels"], outline=(0, 212, 255), width=max(1, stroke - 1))
+
+        draw.rectangle(box, outline=color, width=stroke)
+        if action == "suppressed":
+            draw.line([x1, y1, x2, y2], fill=color, width=max(2, stroke - 1))
+            draw.line([x1, y2, x2, y1], fill=color, width=max(2, stroke - 1))
+
+        conf = qc.get("confidence", 0.0)
+        suffix = "" if action == "kept" else (" ref" if action == "refined" else " x")
+        label_text = f"#{idx} {conf:.2f}{suffix}"
+        tb = draw.textbbox((0, 0), label_text, font=font)
+        tw, th = tb[2] - tb[0], tb[3] - tb[1]
+        lx, ly = _place_label(box, tw + 2 * pad, th + 2 * pad, w, h, placed_labels)
+        draw.rectangle([lx, ly, lx + tw + 2 * pad, ly + th + 2 * pad], fill=color)
+        draw.text((lx + pad, ly + pad - tb[1]), label_text, fill=(0, 0, 0), font=font)
+
+    counts = {
+        "kept": sum(1 for _, a in all_items if a == "kept"),
+        "refined": sum(1 for _, a in all_items if a == "refined"),
+        "suppressed": sum(1 for _, a in all_items if a == "suppressed"),
+    }
+    legend_entries = [
+        (f"QC kept: {counts['kept']}", action_colors["kept"]),
+        (f"QC refined: {counts['refined']}", action_colors["refined"]),
+        (f"QC suppressed: {counts['suppressed']}", action_colors["suppressed"]),
+    ]
+    swatch = max(12, round(min(w, h) * 0.014))
+    lpad = max(8, round(min(w, h) * 0.008))
+    gap = max(5, round(lpad * 0.6))
+    widths, heights = [], []
+    for text, _ in legend_entries:
+        tb = draw.textbbox((0, 0), text, font=font)
+        widths.append(swatch + gap + (tb[2] - tb[0]))
+        heights.append(max(swatch, tb[3] - tb[1]))
+
+    bx_w = max(widths) + 2 * lpad
+    bx_h = sum(heights) + gap * (len(legend_entries) - 1) + 2 * lpad
+    x0, y0 = max(0, w - bx_w - lpad), lpad
+    lo = Image.new("RGBA", out.size, (0, 0, 0, 0))
+    ImageDraw.Draw(lo).rectangle([x0, y0, x0 + bx_w, y0 + bx_h], fill=(0, 0, 0, 185))
+    out = Image.alpha_composite(out.convert("RGBA"), lo).convert("RGB")
+    draw = ImageDraw.Draw(out)
+    cy = y0 + lpad
+    for (text, color), rh in zip(legend_entries, heights):
+        sy = cy + (rh - swatch) // 2
+        draw.rectangle([x0 + lpad, sy, x0 + lpad + swatch, sy + swatch], fill=color)
+        tb = draw.textbbox((0, 0), text, font=font)
+        ty = cy + (rh - (tb[3] - tb[1])) // 2 - tb[1]
+        draw.text((x0 + lpad + swatch + gap, ty), text, fill=(255, 255, 255), font=font)
+        cy += rh + gap
+    return out

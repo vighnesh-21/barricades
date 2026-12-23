@@ -12,6 +12,61 @@ DEFAULT_MAX_SIDE = 1024
 DEFAULT_NUM_CTX = 2048
 DEFAULT_NUM_PREDICT = 768
 
+DEFAULT_QC_MODEL = "qwen2.5vl:3b"
+DEFAULT_QC_CONF_THRESHOLD = 0.75
+DEFAULT_QC_PADDING = 0.35
+DEFAULT_QC_TARGET_SIDE = 512
+
+QC_CATEGORIES: list[str] = [
+    "road_barrier",
+    "vehicle",
+    "person",
+    "empty_road",
+    "pole_or_tree",
+    "building",
+    "other",
+]
+
+DEFAULT_QC_VERIFY_PROMPT = (
+    "What is the main object centered in this crop from an Indian road image? "
+    "Choose the single best category: "
+    "road_barrier (metal/mesh/bamboo barricade, concrete Jersey or check-post block, plastic water-filled "
+    "barrier, striped drum/barrel, traffic cone, spike strip, diversion board, lane-blocking sandbags/boulders), "
+    "vehicle (car, motorcycle, truck, auto-rickshaw, bus), person, empty_road, pole_or_tree, building, or other. "
+    "Return JSON with category, confidence (0.0-1.0), and a short description."
+)
+
+DEFAULT_QC_RELOCALIZE_PROMPT = (
+    "Return the tightest bounding box [x1, y1, x2, y2] normalized to integers 0-1000 around the "
+    "main road barrier, barricade, traffic drum, or cone near the center of this crop. "
+    'If no real barrier is present, return {"found": false}. '
+    'Return JSON: {"found": true/false, "bbox_2d": [x1, y1, x2, y2]}.'
+)
+
+QC_VERIFY_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "category": {"type": "string", "enum": QC_CATEGORIES},
+        "confidence": {"type": "number"},
+        "description": {"type": "string"},
+    },
+    "required": ["category", "confidence", "description"],
+}
+
+QC_RELOCALIZE_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "found": {"type": "boolean"},
+        "bbox_2d": {
+            "type": "array",
+            "items": {"type": "integer"},
+            "minItems": 4,
+            "maxItems": 4,
+        },
+    },
+    "required": ["found"],
+}
+
 BARRIER_LABELS: list[str] = ["barrier"]
 
 SHORT_LABELS: dict[str, str] = {
@@ -94,3 +149,8 @@ class DetectionConfig:
     iou_threshold: float = 0.3
     ioa_candidate_threshold: float = 0.5
     ioa_accepted_threshold: float = 0.7
+    enable_qc: bool = False
+    qc_model: str = DEFAULT_QC_MODEL
+    qc_conf_threshold: float = DEFAULT_QC_CONF_THRESHOLD
+    qc_padding: float = DEFAULT_QC_PADDING
+    qc_target_side: int = DEFAULT_QC_TARGET_SIDE

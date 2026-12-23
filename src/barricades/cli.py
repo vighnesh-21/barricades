@@ -14,6 +14,10 @@ from .config import (
     DEFAULT_NUM_PREDICT,
     DEFAULT_OUTPUT_DIR,
     DEFAULT_PROMPT,
+    DEFAULT_QC_CONF_THRESHOLD,
+    DEFAULT_QC_MODEL,
+    DEFAULT_QC_PADDING,
+    DEFAULT_QC_TARGET_SIDE,
     DEFAULT_SHRINK,
     DEFAULT_ZOOM_PROMPT,
     DetectionConfig,
@@ -125,6 +129,37 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not save the pyramid crop overlay debug image.",
     )
+    parser.add_argument(
+        "--enable_qc",
+        action="store_true",
+        help="Enable two-stage VLM QC (verify padded crops, then refine or suppress).",
+    )
+    parser.add_argument(
+        "--qc_model",
+        default=DEFAULT_QC_MODEL,
+        help=f"Ollama VLM model name for QC verification/refinement (default: {DEFAULT_QC_MODEL}).",
+    )
+    parser.add_argument(
+        "--qc_conf_threshold",
+        type=float,
+        default=DEFAULT_QC_CONF_THRESHOLD,
+        help=(
+            "Confidence threshold below which verified barriers trigger re-localization "
+            f"(default: {DEFAULT_QC_CONF_THRESHOLD})."
+        ),
+    )
+    parser.add_argument(
+        "--qc_padding",
+        type=float,
+        default=DEFAULT_QC_PADDING,
+        help=f"Relative padding added on each side of a QC crop (default: {DEFAULT_QC_PADDING}).",
+    )
+    parser.add_argument(
+        "--qc_target_side",
+        type=int,
+        default=DEFAULT_QC_TARGET_SIDE,
+        help=f"Resize QC crop so its longest side matches this value (default: {DEFAULT_QC_TARGET_SIDE}).",
+    )
     return parser
 
 
@@ -137,6 +172,12 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--shrink must be in [0.1, 1.0)")
     if args.min_width < 1 or args.min_height < 1:
         parser.error("--min_width and --min_height must be >= 1")
+    if not (0.0 <= args.qc_conf_threshold <= 1.0):
+        parser.error("--qc_conf_threshold must be in [0.0, 1.0]")
+    if args.qc_padding < 0.0:
+        parser.error("--qc_padding must be >= 0.0")
+    if args.qc_target_side < 64:
+        parser.error("--qc_target_side must be >= 64")
 
     config = DetectionConfig(
         image_path=args.image_path,
@@ -154,5 +195,10 @@ def main(argv: list[str] | None = None) -> None:
         num_predict=args.num_predict,
         think=args.think,
         save_debug=not args.no_debug,
+        enable_qc=args.enable_qc,
+        qc_model=args.qc_model,
+        qc_conf_threshold=args.qc_conf_threshold,
+        qc_padding=args.qc_padding,
+        qc_target_side=args.qc_target_side,
     )
     run_detection(config)

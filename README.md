@@ -19,7 +19,8 @@ Vehicles, pedestrians, permanent curbs/footpaths, poles, trees, scaffolding, and
 ## Features
 
 - **Local inference via Ollama** — defaults to `qwen3-vl:4b` (`Q4_K_M`), tuned for Apple Silicon 8 GB RAM (`num_ctx=2048`, `max_side=1024`).
-- **On-demand model pulling** — `--model` automatically uses an already-installed local model, or pulls it from Ollama with streamed progress if missing.
+- **On-demand model pulling** — `--model` and `--qc_model` automatically use an already-installed local model, or pull it from Ollama with streamed progress if missing.
+- **Optional two-stage QC chain (`--enable_qc`)** — crops each detection with padding, resizes it for a second VLM (default `qwen2.5vl:3b`) to verify `is_barrier` + `confidence`, suppresses false detections, re-localizes low-confidence ones (or suppresses if not found), records all QC details in the same JSON, and writes `*_qc_debug.png`.
 - **Enum-constrained JSON output** — uses Ollama's structured JSON schema (`enum: ["barrier"]`), an empty `<think>\n\n</think>\n` assistant prefill, mild `repeat_penalty=1.08`, and truncated-object recovery (`--think` opts back into reasoning mode).
 - **Progressive zoom pyramid (`--pass`)** — shrinks the crop around a horizon-biased center (`--center 0.50,0.36`, `--shrink 0.85`) and stops automatically before crops drop below `--min_width x --min_height` (default `320x180`).
 - **No blind upscaling** — crops smaller than `--max_side` are sent at native resolution.
@@ -98,6 +99,11 @@ Common flags:
 | `--num_predict` | `768` | Max tokens generated per pass |
 | `--think` | `false` | Enable `<think>` reasoning mode |
 | `--no_debug` | `false` | Skip saving `*_pyramid_debug.png` |
+| `--enable_qc` | `false` | Enable two-stage VLM QC verification and refinement |
+| `--qc_model` | `qwen2.5vl:3b` | Ollama VLM model tag for QC |
+| `--qc_conf_threshold` | `0.75` | Confidence below which verified boxes trigger re-localization |
+| `--qc_padding` | `0.35` | Relative padding ratio added around each QC crop |
+| `--qc_target_side` | `512` | Longest side of each resized QC crop (px) |
 
 ## Baseline Observations (Apple M2, 8 GB RAM)
 

@@ -9,7 +9,8 @@ from PIL import Image, ImageOps
 
 from .config import DetectionConfig
 from .geometry import build_pyramid_crops, merge_new_detections
-from .visualize import draw_detections, draw_pyramid_debug
+from .qc import run_qc_chain
+from .visualize import draw_detections, draw_pyramid_debug, draw_qc_debug
 from .vlm import ensure_model, run_vlm_pass
 
 
@@ -42,6 +43,45 @@ def save_outputs(
     draw_detections(image, accepted).save(out_image)
     if debug_image is not None:
         draw_pyramid_debug(image, crops, accepted).save(debug_image)
+
+
+def _save_qc_outputs(
+    image: Image.Image,
+    crops: list[dict[str, Any]],
+    accepted: list[dict[str, Any]],
+    suppressed: list[dict[str, Any]],
+    passes: list[dict[str, Any]],
+    out_image: Path,
+    out_json: Path,
+    debug_image: Path | None,
+    qc_debug_image: Path,
+    config: DetectionConfig,
+    config_dict: dict[str, Any],
+    qc_summary: dict[str, Any],
+) -> None:
+    det_elapsed = sum(p["elapsed_seconds"] for p in passes)
+    payload = {
+        **config_dict,
+        "total_elapsed_seconds": round(det_elapsed + qc_summary["elapsed_seconds"], 2),
+        "detection_elapsed_seconds": round(det_elapsed, 2),
+        "completed_passes": len(passes),
+        "planned_passes": len(crops),
+        "num_detections": len(accepted),
+        "qc_enabled": True,
+        "qc_model": config.qc_model,
+        "qc_conf_threshold": config.qc_conf_threshold,
+        "qc_padding": config.qc_padding,
+        "qc_target_side": config.qc_target_side,
+        "qc_summary": qc_summary,
+        "detections": accepted,
+        "suppressed_detections": suppressed,
+        "passes": passes,
+    }
+    out_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    draw_detections(image, accepted).save(out_image)
+    if debug_image is not None:
+        draw_pyramid_debug(image, crops, accepted).save(debug_image)
+    draw_qc_debug(image, accepted, suppressed).save(qc_debug_image)
 
 
 def format_summary_table(passes: list[dict[str, Any]]) -> str:
@@ -172,9 +212,41 @@ def run_detection(config: DetectionConfig) -> tuple[Path, Path]:
     total_elapsed = sum(p["elapsed_seconds"] for p in passes)
     print("\n--- Summary ---", flush=True)
     print(format_summary_table(passes), flush=True)
+
+    qc_debug_image: Path | None = None
+    if config.enable_qc and accepted:
+        ensure_model(config.qc_model)
+        accepted, suppressed, qc_summary = run_qc_chain(
+            image=image,
+            detections=accepted,
+            qc_model=config.qc_model,
+            conf_threshold=config.qc_conf_threshold,
+            padding=config.qc_padding,
+            target_side=config.qc_target_side,
+            num_ctx=config.num_ctx,
+        )
+        qc_debug_image = output_dir / f"{stem}_{slug}_qc_debug.png"
+        _save_qc_outputs(
+            image=image,
+            crops=crops,
+            accepted=accepted,
+            suppressed=suppressed,
+            passes=passes,
+            out_image=out_image,
+            out_json=out_json,
+            debug_image=debug_image,
+            qc_debug_image=qc_debug_image,
+            config=config,
+            config_dict=config_dict,
+            qc_summary=qc_summary,
+        )
+        total_elapsed += qc_summary["elapsed_seconds"]
+
     print(f"\nTotal elapsed: {total_elapsed:.2f}s | Final detections: {len(accepted)}", flush=True)
     print(f"Saved image: {out_image}", flush=True)
     print(f"Saved JSON:  {out_json}", flush=True)
     if debug_image:
         print(f"Saved pyramid debug: {debug_image}", flush=True)
+    if qc_debug_image:
+        print(f"Saved QC debug: {qc_debug_image}", flush=True)
     return out_image, out_json

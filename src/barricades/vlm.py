@@ -79,6 +79,18 @@ def ensure_model(model: str) -> bool:
     return True
 
 
+def model_supports_thinking(model: str) -> bool:
+    """Check via Ollama whether a model advertises thinking capability."""
+    try:
+        info = ollama.show(model)
+        caps = getattr(info, "capabilities", None)
+        if caps is None and isinstance(info, dict):
+            caps = info.get("capabilities", [])
+        return "thinking" in (caps or [])
+    except (ollama.ResponseError, ConnectionError, OSError):
+        return "qwen3" in model.lower()
+
+
 def prepare_image_bytes(image: Image.Image, max_side: int) -> tuple[bytes, tuple[int, int]]:
     """Encode image as JPEG, downscaling only when larger than max_side."""
     rgb = image.convert("RGB")
@@ -168,7 +180,8 @@ def run_vlm_pass(
             "num_ctx": num_ctx,
             "num_predict": num_predict,
         }
-    else:
+        chat_kwargs: dict[str, Any] = {"think": True}
+    elif model_supports_thinking(model):
         # Prefill an empty <think> block so Ollama's qwen3-vl-thinking template
         # skips chain-of-thought and emits JSON directly. Mild repeat_penalty
         # prevents greedy coordinate loops on dense multi-class lists.
@@ -180,13 +193,23 @@ def run_vlm_pass(
             "num_ctx": num_ctx,
             "num_predict": num_predict,
         }
+        chat_kwargs = {"think": False}
+    else:
+        options = {
+            "temperature": 0.1,
+            "repeat_penalty": 1.08,
+            "repeat_last_n": 128,
+            "num_ctx": num_ctx,
+            "num_predict": num_predict,
+        }
+        chat_kwargs = {}
 
     response = ollama.chat(
         model=model,
         messages=messages,
         format=RESPONSE_SCHEMA,
         options=options,
-        think=think,
+        **chat_kwargs,
     )
     elapsed = time.perf_counter() - start
 

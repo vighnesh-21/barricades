@@ -9,6 +9,7 @@ import ollama
 from PIL import Image, ImageDraw
 
 from .config import (
+    DEFAULT_QC_GLOBAL_MAX_SIDE,
     DEFAULT_QC_RELOCALIZE_PROMPT,
     DEFAULT_QC_SPLIT_PROMPT,
     DEFAULT_QC_VERIFY_PROMPT,
@@ -69,6 +70,37 @@ def prepare_qc_patch(
 
     buf = io.BytesIO()
     resized.save(buf, format="JPEG", quality=92)
+    return buf.getvalue(), resized.size
+
+
+def prepare_qc_global_view(
+    image: Image.Image,
+    draw_box: list[int],
+    max_side: int = DEFAULT_QC_GLOBAL_MAX_SIDE,
+) -> tuple[bytes, tuple[int, int]]:
+    """Build a downscaled full-scene copy with the candidate box drawn for global context."""
+    rgb = image.convert("RGB")
+    w, h = rgb.size
+    if max_side > 0 and max(w, h) > max_side:
+        scale = max_side / max(w, h)
+        resized = rgb.resize(
+            (max(1, round(w * scale)), max(1, round(h * scale))),
+            Image.Resampling.LANCZOS,
+        )
+    else:
+        scale = 1.0
+        resized = rgb.copy()
+
+    rx1 = max(0, min(resized.size[0] - 1, round(draw_box[0] * scale)))
+    ry1 = max(0, min(resized.size[1] - 1, round(draw_box[1] * scale)))
+    rx2 = max(0, min(resized.size[0] - 1, round(draw_box[2] * scale)))
+    ry2 = max(0, min(resized.size[1] - 1, round(draw_box[3] * scale)))
+    if rx2 > rx1 and ry2 > ry1:
+        stroke = max(2, round(min(resized.size) * 0.006))
+        ImageDraw.Draw(resized).rectangle([rx1, ry1, rx2, ry2], outline=OVERLAY_COLOR, width=stroke)
+
+    buf = io.BytesIO()
+    resized.save(buf, format="JPEG", quality=88)
     return buf.getvalue(), resized.size
 
 
@@ -150,14 +182,14 @@ def _parse_json_object(text: str) -> dict[str, Any]:
 def _chat_json(
     model: str,
     prompt: str,
-    img_bytes: bytes,
+    images: list[bytes],
     schema: dict[str, Any],
     supports_thinking: bool,
     num_ctx: int,
     num_predict: int = 256,
 ) -> tuple[dict[str, Any], float]:
     messages: list[dict[str, Any]] = [
-        {"role": "user", "content": prompt, "images": [img_bytes]}
+        {"role": "user", "content": prompt, "images": images}
     ]
     base_kwargs: dict[str, Any] = {}
     if supports_thinking:
@@ -217,17 +249,21 @@ def verify_patch(
     img_bytes: bytes,
     supports_thinking: bool,
     num_ctx: int,
+    global_img_bytes: bytes | None = None,
     prompt: str = DEFAULT_QC_VERIFY_PROMPT,
 ) -> tuple[dict[str, Any], float]:
-    """Stage 1: diagnose category, count, and box_fit on a box-annotated padded crop."""
+    """Stage 1: diagnose category, count, and box_fit using global + close-up views."""
+    images = [global_img_bytes, img_bytes] if global_img_bytes is not None else [img_bytes]
+    verify_ctx = max(num_ctx, 3072) if global_img_bytes is not None else num_ctx
     try:
         parsed, elapsed = _chat_json(
             model=model,
             prompt=prompt,
-            img_bytes=img_bytes,
+            images=images,
             schema=QC_VERIFY_SCHEMA,
             supports_thinking=supports_thinking,
-            num_ctx=num_ctx,
+            num_ctx=verify_ctx,
+            num_predict=160,
         )
     except (json.JSONDecodeError, ValueError, ollama.ResponseError, ConnectionError, OSError) as exc:
         return {
@@ -275,7 +311,7 @@ def relocalize_patch(
         parsed, elapsed = _chat_json(
             model=model,
             prompt=prompt,
-            img_bytes=img_bytes,
+            images=[img_bytes],
             schema=QC_RELOCALIZE_SCHEMA,
             supports_thinking=supports_thinking,
             num_ctx=num_ctx,
@@ -304,7 +340,7 @@ def split_patch(
         parsed, elapsed = _chat_json(
             model=model,
             prompt=prompt,
-            img_bytes=img_bytes,
+            images=[img_bytes],
             schema=QC_SPLIT_SCHEMA,
             supports_thinking=supports_thinking,
             num_ctx=num_ctx,
@@ -366,11 +402,13 @@ def run_qc_chain(
     for idx, det in enumerate(detections, start=1):
         orig_box = det["bbox_2d_pixels"]
         crop_rect = padded_crop_rect(orig_box, img_w, img_h, padding)
+        global_bytes, global_size = prepare_qc_global_view(image, draw_box=orig_box)
         diag_bytes, sent_size = prepare_qc_patch(image, crop_rect, target_side, draw_box=orig_box)
 
         verify_res, v_elapsed = verify_patch(
             model=qc_model,
             img_bytes=diag_bytes,
+            global_img_bytes=global_bytes,
             supports_thinking=supports_thinking,
             num_ctx=num_ctx,
         )
@@ -386,6 +424,7 @@ def run_qc_chain(
             "confidence": verify_res["confidence"],
             "reason": verify_res["reason"],
             "crop_box_pixels": list(crop_rect),
+            "global_sent_size": {"width": global_size[0], "height": global_size[1]},
             "patch_sent_size": {"width": sent_size[0], "height": sent_size[1]},
             "verify_elapsed_seconds": round(v_elapsed, 2),
         }

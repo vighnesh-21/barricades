@@ -20,7 +20,7 @@ Vehicles, pedestrians, permanent curbs/footpaths, poles, trees, scaffolding, and
 
 - **Local inference via Ollama** — defaults to `qwen3-vl:4b` (`Q4_K_M`), tuned for Apple Silicon 8 GB RAM (`num_ctx=2048`, `max_side=1024`).
 - **On-demand model pulling** — `--model` and `--qc_model` automatically use an already-installed local model, or pull it from Ollama with streamed progress if missing.
-- **Optional two-stage QC chain (`--enable_qc`)** — draws each candidate box in magenta onto a padded crop for Stage 1 diagnosis (`category`, `count`, `box_fit`, `confidence`) using a second VLM (default `qwen2.5vl:3b`), then routes Stage 2 on clean unannotated crops: `suppress` (non-barrier / `none`), `split` (merged `multiple` rows), `expand` (wider padding for `clipped` boxes), or `tighten` (`too_loose` / low confidence). Stores all details in the same JSON and writes `*_qc_debug.png`.
+- **Optional two-stage QC chain (`--enable_qc`)** — sends **dual views** (full scene + padded close-up, both with the candidate box in bright magenta) to Stage 1 diagnosis (`category`, `count`, `box_fit`, `confidence`) using `qwen3-vl:4b-instruct` by default so building window meshes, shutters, and painted curbs/pavements are caught with global context, then routes Stage 2 on clean unannotated crops: `suppress`, `split` (`multiple` rows), `expand` (`clipped`), or `tighten` (`too_loose` / low confidence). Stores all details and synced `object_id`s in the same JSON and writes `*_qc_debug.png`.
 - **Enum-constrained JSON output** — uses Ollama's structured JSON schema (`enum: ["barrier"]`), an empty `<think>\n\n</think>\n` assistant prefill, mild `repeat_penalty=1.08`, and truncated-object recovery (`--think` opts back into reasoning mode).
 - **Progressive zoom pyramid (`--pass`)** — shrinks the crop around a horizon-biased center (`--center 0.50,0.36`, `--shrink 0.85`) and stops automatically before crops drop below `--min_width x --min_height` (default `320x180`).
 - **No blind upscaling** — crops smaller than `--max_side` are sent at native resolution.
@@ -100,7 +100,7 @@ Common flags:
 | `--think` | `false` | Enable `<think>` reasoning mode |
 | `--no_debug` | `false` | Skip saving `*_pyramid_debug.png` |
 | `--enable_qc` | `false` | Enable two-stage VLM QC verification and refinement |
-| `--qc_model` | `qwen2.5vl:3b` | Ollama VLM model tag for QC |
+| `--qc_model` | `qwen3-vl:4b-instruct` | Ollama VLM model tag for QC |
 | `--qc_conf_threshold` | `0.75` | Confidence below which verified boxes trigger re-localization |
 | `--qc_padding` | `0.35` | Relative padding ratio added around each QC crop |
 | `--qc_target_side` | `512` | Longest side of each resized QC crop (px) |

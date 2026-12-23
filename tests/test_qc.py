@@ -17,6 +17,7 @@ from barricades.pipeline import _assign_object_ids  # noqa: E402
 from barricades.qc import (  # noqa: E402
     _chat_json,
     padded_crop_rect,
+    prepare_qc_global_view,
     prepare_qc_patch,
     relocalize_patch,
     run_qc_chain,
@@ -41,8 +42,39 @@ class TestQcGeometry(unittest.TestCase):
         self.assertEqual(overlay_size, (512, 256))
         self.assertNotEqual(plain_bytes, overlay_bytes)
 
+    def test_prepare_qc_global_view_preserves_aspect_and_draws_box(self) -> None:
+        im = Image.new("RGB", (2688, 1512), color=(40, 40, 40))
+        data, size = prepare_qc_global_view(im, draw_box=[500, 400, 1000, 900], max_side=512)
+        self.assertEqual(size, (512, 288))
+        self.assertGreater(len(data), 0)
+
 
 class TestQcChain(unittest.TestCase):
+    def test_verify_patch_sends_dual_views_and_rejects_pavement_or_curb(self) -> None:
+        with patch(
+            "barricades.qc._chat_json",
+            return_value=(
+                {
+                    "category": "pavement_or_curb",
+                    "count": "none",
+                    "box_fit": "tight",
+                    "confidence": 0.92,
+                    "description": "painted street curb",
+                },
+                1.0,
+            ),
+        ) as mock_chat:
+            res, _ = verify_patch(
+                "qwen3-vl:4b-instruct",
+                img_bytes=b"closeup",
+                global_img_bytes=b"global",
+                supports_thinking=False,
+                num_ctx=2048,
+            )
+        self.assertFalse(res["is_barrier"])
+        self.assertEqual(res["category"], "pavement_or_curb")
+        self.assertEqual(mock_chat.call_args.kwargs["images"], [b"global", b"closeup"])
+
     def test_chat_json_retries_on_token_repeat_500(self) -> None:
         repeat_err = ollama.ResponseError("prediction aborted, token repeat limit reached", status_code=500)
         ok_resp = SimpleNamespace(

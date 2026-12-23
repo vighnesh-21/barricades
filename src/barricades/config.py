@@ -12,16 +12,18 @@ DEFAULT_MAX_SIDE = 1024
 DEFAULT_NUM_CTX = 2048
 DEFAULT_NUM_PREDICT = 768
 
-DEFAULT_QC_MODEL = "qwen2.5vl:3b"
+DEFAULT_QC_MODEL = "qwen3-vl:4b-instruct"
 DEFAULT_QC_CONF_THRESHOLD = 0.75
 DEFAULT_QC_PADDING = 0.35
 DEFAULT_QC_TARGET_SIDE = 512
+DEFAULT_QC_GLOBAL_MAX_SIDE = 512
 
 QC_CATEGORIES: list[str] = [
     "road_barrier",
     "vehicle",
     "person",
     "empty_road",
+    "pavement_or_curb",
     "pole_or_tree",
     "building",
     "other",
@@ -31,16 +33,20 @@ QC_COUNTS: list[str] = ["none", "single", "multiple"]
 QC_BOX_FITS: list[str] = ["tight", "clipped", "too_loose"]
 
 DEFAULT_QC_VERIFY_PROMPT = (
-    "A candidate bounding box is drawn in bright magenta inside this padded Indian road crop. "
+    "You are given TWO images showing the same candidate bounding box drawn in bright magenta:\n"
+    "- Image 1: the FULL road scene (use this for global context: is it standing on the drivable road, "
+    "or part of a building wall/window mesh, permanent curb/pavement, or sidewalk?).\n"
+    "- Image 2: a zoomed padded crop (use this for close-up detail and box fit).\n"
     "Evaluate what is INSIDE the magenta box:\n"
-    "- category: main object inside the magenta box — road_barrier (metal/mesh/bamboo barricade, "
+    "- category: road_barrier (standalone/temporary blocker on the road: metal/mesh/bamboo barricade, "
     "concrete Jersey or check-post block, plastic water-filled barrier, striped drum/barrel, traffic cone, "
-    "spike strip, diversion board, sandbags/boulders), vehicle, person, empty_road, pole_or_tree, building, or other.\n"
-    "- count: how many separate road barriers are inside the magenta box — none, single, or multiple.\n"
-    "- box_fit: compare the magenta box edges to the barrier(s) — tight (fits well), "
-    "clipped (magenta box cuts off part of the barrier), or too_loose (large extra road/background inside magenta box).\n"
+    "spike strip, diversion board, lane-blocking sandbags/boulders), vehicle, person, empty_road, "
+    "pavement_or_curb (painted road curb, continuous sidewalk/pavement, flat road markings), "
+    "pole_or_tree, building (window grille/mesh, shutter, wall, balcony, scaffolding), or other.\n"
+    "- count: separate road barriers inside the magenta box — none, single, or multiple.\n"
+    "- box_fit: tight, clipped, or too_loose.\n"
     "- confidence: 0.0-1.0.\n"
-    "- description: short reason.\n"
+    "- description: short reason (under 15 words).\n"
     "Return JSON only."
 )
 
